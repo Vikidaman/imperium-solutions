@@ -884,3 +884,247 @@ export function deriveEndowmentsFromClusters({
     leanDelta,
   };
 }
+
+/**
+ * Filters a root state's GeoJSON county features down to those belonging inside
+ * a custom split state's SVG polygons, checking county centroids and ring vertices,
+ * with a nearest-county fallback when a small split lies inside a single large county.
+ */
+export function filterCountiesForSplitPolygons(
+  feats = [],
+  svgPolygons = [],
+  rootStateName = "",
+  fips = ""
+) {
+  if (!Array.isArray(feats) || feats.length === 0) return [];
+  if (!Array.isArray(svgPolygons) || svgPolygons.length === 0) return feats;
+
+  const normLon = (lon) => (fips === "02" && lon > 0 ? lon - 360 : lon);
+  const iterateRings = (geom, fn) => {
+    if (!geom) return;
+    if (geom.type === "Polygon") {
+      for (const r of geom.coordinates) fn(r);
+    } else if (geom.type === "MultiPolygon") {
+      for (const poly of geom.coordinates) {
+        for (const r of poly) fn(r);
+      }
+    }
+  };
+
+  const featureCenters = [];
+  const inside = [];
+  for (const feat of feats) {
+    let sLon = 0;
+    let sLat = 0;
+    let cnt = 0;
+    let vertexInside = false;
+    iterateRings(feat.geometry, (ring) => {
+      const step = Math.max(1, Math.floor(ring.length / 24));
+      for (let i = 0; i < ring.length; i++) {
+        const [rawLon, lat] = ring[i];
+        const lon = normLon(rawLon);
+        sLon += lon;
+        sLat += lat;
+        cnt++;
+        if (!vertexInside && i % step === 0) {
+          const pt = projectGeoPointForState(lon, lat, rootStateName);
+          if (pointInRings(pt, svgPolygons)) {
+            vertexInside = true;
+          }
+        }
+      }
+    });
+    if (!cnt) continue;
+    const centerSvg = projectGeoPointForState(sLon / cnt, sLat / cnt, rootStateName);
+    featureCenters.push({ feat, centerSvg });
+    if (pointInRings(centerSvg, svgPolygons) || vertexInside) {
+      inside.push(feat);
+    }
+  }
+
+  if (inside.length > 0) {
+    return inside;
+  }
+
+  // Tiny split carved wholly inside a single county -> pick closest county centroid
+  const targetCentroid = computePolygonsCentroid(svgPolygons);
+  let bestFeat = null;
+  let bestDist = Infinity;
+  for (const item of featureCenters) {
+    const d = Math.hypot(
+      item.centerSvg[0] - targetCentroid[0],
+      item.centerSvg[1] - targetCentroid[1]
+    );
+    if (d < bestDist) {
+      bestDist = d;
+      bestFeat = item.feat;
+    }
+  }
+  return bestFeat ? [bestFeat] : feats;
+}
+
+/**
+ * Evaluates a state or custom split state's 7 sector strength scores (0-100)
+ * and identifies its dominant and secondary economic industries.
+ */
+export function computeStateIndustryProfile({
+  geoEndowments = {},
+  srvEndowments = {},
+  serviceClusters = [],
+  resourceBasins = [],
+} = {}) {
+  const clamp = (v) => Math.max(0, Math.min(100, Number(v.toFixed(1))));
+  const geo = geoEndowments || {};
+  const srv = srvEndowments || {};
+
+  const sumClusterIntensity = (list, types) =>
+    (list || [])
+      .filter((item) => types.includes(item.type))
+      .reduce((s, item) => s + Math.max(10, Math.min(200, Number(item.intensity ?? 100))) / 100, 0);
+
+  const techBoost = sumClusterIntensity(serviceClusters, ["tech"]);
+  const researchBoost = sumClusterIntensity(serviceClusters, ["research"]);
+  const financeBoost = sumClusterIntensity(serviceClusters, ["finance"]);
+  const hospBoost = sumClusterIntensity(serviceClusters, ["hospitality"]);
+  const oilGasBoost = sumClusterIntensity(resourceBasins, ["oil_gas"]);
+  const mineralBoost = sumClusterIntensity(resourceBasins, ["mineral"]);
+  const agriBoost = sumClusterIntensity(resourceBasins, ["agri"]);
+  const portBoost = sumClusterIntensity(resourceBasins, ["port"]);
+
+  const digital = Number(srv.digitalConnectivityIndex ?? 52);
+  const humanCap = Number(srv.humanCapitalIndex ?? 52);
+  const financeIdx = Number(srv.financialDepthIndex ?? 48);
+  const urban = Number(srv.urbanAgglomerationIndex ?? 52);
+  const amenity = Number(srv.consumerAmenityIndex ?? 52);
+
+  const hydro = Number(geo.hydrocarbonIndex ?? 20);
+  const mineral = Number(geo.mineralIndex ?? 25);
+  const arable = Number(geo.arableLandIndex ?? 35);
+  const logistics = Number(geo.logisticsWaterwayIndex ?? 40);
+
+  const sectorScores = {
+    technology: clamp(0.68 * digital + 0.14 * urban + Math.min(30, techBoost * 18)),
+    research_stem: clamp(0.68 * humanCap + 0.10 * digital + Math.min(28, researchBoost * 16)),
+    finance: clamp(0.68 * financeIdx + 0.10 * urban + Math.min(28, financeBoost * 16)),
+    energy_mining: clamp(0.48 * hydro + 0.42 * mineral + Math.min(34, (oilGasBoost + mineralBoost) * 16)),
+    agriculture: clamp(0.78 * arable + Math.min(28, agriBoost * 16)),
+    logistics_ports: clamp(0.74 * logistics + Math.min(28, portBoost * 16)),
+    hospitality_services: clamp(0.72 * amenity + Math.min(28, hospBoost * 16)),
+  };
+
+  const rankedSectors = Object.entries(sectorScores)
+    .map(([id, score]) => ({ id, score }))
+    .sort((a, b) => b.score - a.score);
+
+  const scoresArr = rankedSectors.map((r) => r.score);
+  const meanScore = scoresArr.reduce((s, x) => s + x, 0) / Math.max(1, scoresArr.length);
+
+  return {
+    sectorScores,
+    rankedSectors,
+    dominantSector: rankedSectors[0]?.id || "technology",
+    secondarySector: rankedSectors[1]?.id || rankedSectors[0]?.id || "finance",
+    meanScore: Number(meanScore.toFixed(1)),
+  };
+}
+
+/**
+ * Auto-calculates a state's baseline partisan lean from its prominent economic industries
+ * matched against each political party's configured `primarySector` platform.
+ */
+export function computeIndustryDrivenPartisanLean({
+  geoEndowments = {},
+  srvEndowments = {},
+  serviceClusters = [],
+  resourceBasins = [],
+  parties = [],
+} = {}) {
+  const profile = computeStateIndustryProfile({
+    geoEndowments,
+    srvEndowments,
+    serviceClusters,
+    resourceBasins,
+  });
+
+  const activeParties =
+    Array.isArray(parties) && parties.length > 0
+      ? parties
+      : [
+          {
+            name: "Democratic",
+            currentSupport: 0.45,
+            baseTaxLevel: 0.24,
+            taxDistributionMode: 0.62,
+            workerShareOfGdp: 0.55,
+            primarySector: "technology",
+          },
+          {
+            name: "Republican",
+            currentSupport: 0.45,
+            baseTaxLevel: 0.20,
+            taxDistributionMode: 0.38,
+            workerShareOfGdp: 0.48,
+            primarySector: "energy_mining",
+          },
+        ];
+
+  let supportWeightSum = 0;
+  let baselineLRSum = 0;
+  let affinityWeightSum = 0;
+  let affinityLRSum = 0;
+  const partySectorAffinities = {};
+
+  for (const p of activeParties) {
+    const mode = Number(p.taxDistributionMode ?? 0.52);
+    const baseTax = Number(p.baseTaxLevel ?? 0.22);
+    const workerShare = Number(p.workerShareOfGdp ?? 0.53);
+    const leftRightScore = Math.max(
+      -1.2,
+      Math.min(
+        1.2,
+        (0.50 - mode) * 1.45 + (0.22 - baseTax) * 2.1 + (0.52 - workerShare) * 1.6
+      )
+    );
+    const support = Math.max(0.05, Number(p.currentSupport ?? 0.08));
+    const sectorId = p.primarySector && profile.sectorScores[p.primarySector] !== undefined
+      ? p.primarySector
+      : "technology";
+    const score = profile.sectorScores[sectorId] ?? 45;
+    const isDominant = profile.dominantSector === sectorId;
+    const isSecondary = profile.secondarySector === sectorId;
+    const relDelta = (score - profile.meanScore) / 100;
+    const bonus = Number(
+      (relDelta * 0.90 + (isDominant ? 0.30 : isSecondary ? 0.12 : 0)).toFixed(4)
+    );
+    const affinityWeight =
+      support *
+      Math.max(0.08, score / 100 + (isDominant ? 0.38 : isSecondary ? 0.14 : 0));
+
+    supportWeightSum += support;
+    baselineLRSum += support * leftRightScore;
+    affinityWeightSum += affinityWeight;
+    affinityLRSum += affinityWeight * leftRightScore;
+
+    partySectorAffinities[p.name] = {
+      primarySector: sectorId,
+      sectorScore: score,
+      isDominant,
+      isSecondary,
+      bonus,
+    };
+  }
+
+  const baselineLR = supportWeightSum > 0 ? baselineLRSum / supportWeightSum : 0;
+  const weightedLR = affinityWeightSum > 0 ? affinityLRSum / affinityWeightSum : baselineLR;
+  const rawAutoLean = -(weightedLR - baselineLR) * 1.45;
+  const autoLean = Number(Math.max(-0.5, Math.min(0.5, rawAutoLean)).toFixed(3));
+
+  return {
+    profile,
+    dominantSector: profile.dominantSector,
+    secondarySector: profile.secondarySector,
+    sectorScores: profile.sectorScores,
+    autoLean,
+    partySectorAffinities,
+  };
+}

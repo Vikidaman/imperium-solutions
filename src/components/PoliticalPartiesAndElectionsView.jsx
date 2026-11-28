@@ -35,6 +35,8 @@ import {
   FUNDING_TIERS,
   FEDERALISM_POLICY_CATALOG,
   FEDERALISM_POLICY_ORDER,
+  PRIMARY_SECTOR_CATALOG,
+  PRIMARY_SECTOR_ORDER,
   POLICY_CATALOG,
   SOCIAL_POLICY_CATALOG,
   cloneDefaultPolicies,
@@ -43,8 +45,8 @@ import {
 } from "../../server/simplifiedSeedConfig";
 import { US_STATES_CATALOG } from "../data/usStatesData";
 import {
-  pointInRings,
-  projectGeoPointForState,
+  filterCountiesForSplitPolygons,
+  invertGeoPointForState,
 } from "../utils/statePolygonSplitter";
 
 const FUNDING_TIER_ORDER = ["underfunded", "standard", "priority", "landmark"];
@@ -540,22 +542,7 @@ function StateCountyImpressionMap({ stateObj }) {
 
     if (Array.isArray(stateObj?.svgPolygons) && stateObj.svgPolygons.length > 0) {
       const rootName = stateObj.rootStateName || stateObj.stateName;
-      const filteredFeats = feats.filter((feat) => {
-        let sLon = 0;
-        let sLat = 0;
-        let cnt = 0;
-        iterateRings(feat.geometry, (ring) => {
-          for (const [rawLon, lat] of ring) {
-            sLon += normLon(rawLon);
-            sLat += lat;
-            cnt++;
-          }
-        });
-        if (!cnt) return false;
-        const svgPt = projectGeoPointForState(sLon / cnt, sLat / cnt, rootName);
-        return pointInRings(svgPt, stateObj.svgPolygons);
-      });
-      if (filteredFeats.length > 0) feats = filteredFeats;
+      feats = filterCountiesForSplitPolygons(feats, stateObj.svgPolygons, rootName, fips);
     }
 
     for (const feat of feats) {
@@ -689,7 +676,24 @@ function StateCountyImpressionMap({ stateObj }) {
       };
     });
 
-    return { paths, width: W, height: H };
+    let splitBorderPathD = "";
+    if (Array.isArray(stateObj?.svgPolygons) && stateObj.svgPolygons.length > 0) {
+      const rootName = stateObj.rootStateName || stateObj.stateName;
+      splitBorderPathD = stateObj.svgPolygons
+        .filter((ring) => Array.isArray(ring) && ring.length >= 3)
+        .map((ring) => {
+          let seg = "";
+          for (let i = 0; i < ring.length; i++) {
+            const [lon, lat] = invertGeoPointForState(ring[i][0], ring[i][1], rootName);
+            const [px, py] = projPt(lon, lat);
+            seg += `${i === 0 ? "M" : "L"}${px.toFixed(1)},${py.toFixed(1)}`;
+          }
+          return seg + "Z";
+        })
+        .join(" ");
+    }
+
+    return { paths, splitBorderPathD, width: W, height: H };
   }, [fips, stateObj]);
 
   const activeCounty =
@@ -703,6 +707,11 @@ function StateCountyImpressionMap({ stateObj }) {
         <div className="font-bold text-white flex items-center gap-1.5">
           <Layers className="w-4 h-4 text-cyan-400" />
           County-Level Electoral &amp; Economic Impression ({countyModel.paths.length} Counties)
+          {stateObj?.isCustomState && (
+            <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9.5px] font-bold uppercase">
+              Split from {stateObj.rootStateName}
+            </span>
+          )}
         </div>
         <span className="text-[10px] font-mono text-slate-400">
           Synthesized from metro clusters &amp; resource basins
@@ -739,6 +748,16 @@ function StateCountyImpressionMap({ stateObj }) {
                   </path>
                 );
               })}
+              {countyModel.splitBorderPathD && (
+                <path
+                  d={countyModel.splitBorderPathD}
+                  fill="none"
+                  stroke="#22d3ee"
+                  strokeWidth="1.6"
+                  strokeDasharray="5 3"
+                  className="pointer-events-none"
+                />
+              )}
             </svg>
           </div>
 
@@ -796,6 +815,7 @@ function buildPartyDraft(party = null, partiesList = DEFAULT_POLITICAL_PARTIES) 
       color: "#8b5cf6",
       politicalAlignment: "Populist Center",
       federalismPolicy: "moderate",
+      primarySector: "technology",
       platformSummary:
         "Custom political movement with tailored tax bell-curve, federalism doctrine, governance funding, and social charter priorities.",
       baseTaxLevel: 0.24,
@@ -817,6 +837,9 @@ function buildPartyDraft(party = null, partiesList = DEFAULT_POLITICAL_PARTIES) 
     color: party.color || "#3b82f6",
     politicalAlignment: party.politicalAlignment || "Center",
     federalismPolicy: party.federalismPolicy || "moderate",
+    primarySector: PRIMARY_SECTOR_CATALOG[party.primarySector]
+      ? party.primarySector
+      : "technology",
     platformSummary: party.platformSummary || "",
     baseTaxLevel: Number(party.baseTaxLevel ?? 0.24),
     taxDistributionMode: Number(party.taxDistributionMode ?? 0.55),
@@ -1002,6 +1025,7 @@ export default function PoliticalPartiesAndElectionsView({
     color: d.color,
     politicalAlignment: d.politicalAlignment,
     federalismPolicy: d.federalismPolicy || "moderate",
+    primarySector: d.primarySector || "technology",
     platformSummary: d.platformSummary,
     baseTaxLevel: d.baseTaxLevel,
     taxDistributionMode: d.taxDistributionMode,
@@ -2903,7 +2927,12 @@ export default function PoliticalPartiesAndElectionsView({
                         )}
                       </div>
                       <div className="flex items-center justify-between text-[10px] text-slate-400">
-                        <span>{p.politicalAlignment}</span>
+                        <span>
+                          {p.politicalAlignment} ·{" "}
+                          <span className="text-cyan-300 font-medium">
+                            {PRIMARY_SECTOR_CATALOG[p.primarySector || "technology"]?.shortLabel}
+                          </span>
+                        </span>
                         <span className="font-mono text-slate-300">
                           {evEntry ? `${evEntry.ev} EV` : ""} ·{" "}
                           {pollEntry ? `${pollEntry.pollPct}%` : ""}
@@ -3134,6 +3163,64 @@ export default function PoliticalPartiesAndElectionsView({
                         <span className="font-mono text-[10px] text-violet-300">
                           {Math.round(spec.adherenceRate * 100)}%
                         </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 leading-snug">
+                        {spec.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Primary Economic Sector Supported Platform */}
+            <div className="bg-slate-950/70 border border-cyan-500/30 rounded-xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                  <TrendingUp className="w-4 h-4" />
+                  Primary Sector Type Supported (State Industry Lean Driver)
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  Active Sector:{" "}
+                  <strong className="text-white">
+                    {PRIMARY_SECTOR_CATALOG[draft.primarySector || "technology"]?.shortLabel}
+                  </strong>
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Determines default baseline partisan lean across states and newly drawn split territories based on their dominant industry (e.g., Technology Capitals vs. Mining &amp; Energy). Subsequent vote shifts continue to follow GDP growth, approval, and Government Fatigue.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {PRIMARY_SECTOR_ORDER.map((secId) => {
+                  const spec = PRIMARY_SECTOR_CATALOG[secId];
+                  const isSel = (draft.primarySector || "technology") === secId;
+                  return (
+                    <button
+                      key={secId}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() =>
+                        persistExistingDraft({ ...draft, primarySector: secId }, true)
+                      }
+                      className={`text-left p-2.5 rounded-xl border transition cursor-pointer space-y-1 ${
+                        isSel
+                          ? "bg-cyan-500/15 border-cyan-400 text-white shadow"
+                          : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 text-xs font-bold">
+                        <span className="flex items-center gap-1.5">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: spec.color }}
+                          />
+                          {spec.shortLabel}
+                        </span>
+                        {isSel && (
+                          <span className="text-[9px] uppercase tracking-wider text-cyan-300">
+                            Active
+                          </span>
+                        )}
                       </div>
                       <p className="text-[10px] text-slate-400 leading-snug">
                         {spec.description}

@@ -18,7 +18,11 @@ import {
 import { getUsStateEndowment } from "../data/usGeographicEndowments";
 import { getUsStateServicesEndowment } from "../data/usServicesEndowments";
 import { US_STATES_CATALOG } from "../data/usStatesData";
-import { US_STATE_ELECTORAL_DATA } from "../../server/simplifiedSeedConfig";
+import {
+  DEFAULT_POLITICAL_PARTIES,
+  PRIMARY_SECTOR_CATALOG,
+  US_STATE_ELECTORAL_DATA,
+} from "../../server/simplifiedSeedConfig";
 import { getRawStatePolygonsFromGeo } from "../utils/usMapProjection";
 import {
   getPolygonsBoundingBox,
@@ -26,6 +30,7 @@ import {
   splitPolygonsByPolyline,
   assignClustersByGeography,
   deriveEndowmentsFromClusters,
+  computeIndustryDrivenPartisanLean,
   projectGeoPointForState,
   invertGeoPointForState,
   pointInRings,
@@ -74,6 +79,7 @@ function ClusterConfigColumn({
   sideConfig,
   onChangeSide,
   derived,
+  industryEval,
   areaShare,
   estSharePct,
   estEv,
@@ -141,13 +147,19 @@ function ClusterConfigColumn({
     });
   };
 
-  const leanVal = Number(sideConfig.lean ?? 0);
+  const isAutoLean = (sideConfig.leanMode || "auto") !== "manual";
+  const leanVal = Number(
+    isAutoLean && industryEval ? industryEval.autoLean : sideConfig.lean ?? 0
+  );
   const leanLabel =
     leanVal >= 0.02
       ? `D+${Math.round(leanVal * 100)}`
       : leanVal <= -0.02
       ? `R+${Math.round(Math.abs(leanVal) * 100)}`
       : "EVEN";
+  const dominantSectorSpec =
+    PRIMARY_SECTOR_CATALOG[industryEval?.dominantSector || "technology"] ||
+    PRIMARY_SECTOR_CATALOG.technology;
 
   return (
     <div className={`bg-slate-950/85 border rounded-xl p-3.5 space-y-3 ${accentClass}`}>
@@ -212,25 +224,69 @@ function ClusterConfigColumn({
         </div>
       </div>
 
-      <div className="grid grid-cols-12 items-center gap-2 text-[11px] bg-slate-900/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5">
-        <span className="col-span-4 text-slate-400">
-          Partisan Lean:{" "}
-          <strong className={leanVal >= 0 ? "text-blue-300" : "text-rose-300"}>{leanLabel}</strong>
-        </span>
-        <input
-          type="range"
-          min="-0.5"
-          max="0.5"
-          step="0.01"
-          value={leanVal}
-          onChange={(e) =>
-            onChangeSide({ ...sideConfig, lean: Number(e.target.value), leanDirty: true })
-          }
-          className="col-span-4 accent-cyan-400"
-        />
-        <span className="col-span-4 text-right font-mono text-[10px] text-slate-300">
-          Res {geoAvg}/100 · Srv {srvAvg}/100
-        </span>
+      <div className="bg-slate-900/60 border border-slate-800/80 rounded-lg px-2.5 py-2 space-y-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400">
+              Partisan Lean:{" "}
+              <strong className={leanVal >= 0 ? "text-blue-300" : "text-rose-300"}>{leanLabel}</strong>
+            </span>
+            <span
+              className="px-1.5 py-0.5 rounded text-[9.5px] font-bold border"
+              style={{
+                color: dominantSectorSpec.color,
+                borderColor: `${dominantSectorSpec.color}55`,
+                backgroundColor: `${dominantSectorSpec.color}18`,
+              }}
+              title={`Dominant industry: ${dominantSectorSpec.label}`}
+            >
+              {dominantSectorSpec.shortLabel}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onChangeSide({
+                ...sideConfig,
+                leanMode: isAutoLean ? "manual" : "auto",
+                lean: industryEval ? industryEval.autoLean : leanVal,
+              })
+            }
+            className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border cursor-pointer transition ${
+              isAutoLean
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                : "bg-amber-500/15 text-amber-300 border-amber-500/40"
+            }`}
+            title={
+              isAutoLean
+                ? "Calculated automatically from dominant industry & party sector platforms (click to override manually)"
+                : "Manual override active — click to snap back to Industry Auto-Calculation"
+            }
+          >
+            {isAutoLean ? "Auto (Industry)" : "Manual (Reset Auto)"}
+          </button>
+        </div>
+        <div className="grid grid-cols-12 items-center gap-2">
+          <input
+            type="range"
+            min="-0.5"
+            max="0.5"
+            step="0.01"
+            value={leanVal}
+            onChange={(e) =>
+              onChangeSide({
+                ...sideConfig,
+                lean: Number(e.target.value),
+                leanMode: "manual",
+                leanDirty: true,
+              })
+            }
+            className="col-span-7 accent-cyan-400"
+          />
+          <span className="col-span-5 text-right font-mono text-[10px] text-slate-300">
+            Res {geoAvg}/100 · Srv {srvAvg}/100
+          </span>
+        </div>
       </div>
 
       {/* Service & Knowledge Clusters */}
@@ -444,6 +500,7 @@ export default function StateBorderSplitterModal({
   mode = "split", // "split" | "edit_clusters"
   targetStateName = "California",
   customStates = [],
+  parties = DEFAULT_POLITICAL_PARTIES,
   onClose,
   onConfirmSplit,
   onSaveClusterEdits,
@@ -473,6 +530,7 @@ export default function StateBorderSplitterModal({
         houseSeats: Number(cs.houseSeats ?? 1),
         ev: Number(cs.ev ?? 3),
         lean: Number(cs.lean ?? 0),
+        leanMode: cs.leanMode || "auto",
         code: cs.code,
         capital: cs.capital,
       };
@@ -570,6 +628,7 @@ export default function StateBorderSplitterModal({
         code: parentMeta.code || makeShortCode(targetStateName),
         capital: parentMeta.capital || "",
         lean: parentMeta.lean ?? 0,
+        leanMode: parentMeta.leanMode || "auto",
         serviceClusters: structuredClone(parentMeta.serviceClusters || []),
         resourceBasins: structuredClone(parentMeta.resourceBasins || []),
         defaultCoords: invertGeoPointForState(
@@ -588,6 +647,7 @@ export default function StateBorderSplitterModal({
         code: makeShortCode(`${targetStateName} N`),
         capital: parentMeta.capital || `${targetStateName} City A`,
         lean: parentMeta.lean ?? 0,
+        leanMode: "auto",
         serviceClusters: [],
         resourceBasins: [],
         nameDirty: false,
@@ -599,6 +659,7 @@ export default function StateBorderSplitterModal({
         code: makeShortCode(`${targetStateName} S`),
         capital: `${targetStateName} City B`,
         lean: parentMeta.lean ?? 0,
+        leanMode: "auto",
         serviceClusters: [],
         resourceBasins: [],
         nameDirty: false,
@@ -650,16 +711,31 @@ export default function StateBorderSplitterModal({
       areaShare: splitResult.areaShareB,
     });
 
+    const indPreviewA = computeIndustryDrivenPartisanLean({
+      geoEndowments: dPreviewA.geoEndowments,
+      srvEndowments: dPreviewA.srvEndowments,
+      serviceClusters: assigned.serviceA,
+      resourceBasins: assigned.basinsA,
+      parties,
+    });
+    const indPreviewB = computeIndustryDrivenPartisanLean({
+      geoEndowments: dPreviewB.geoEndowments,
+      srvEndowments: dPreviewB.srvEndowments,
+      serviceClusters: assigned.serviceB,
+      resourceBasins: assigned.basinsB,
+      parties,
+    });
+
     setSideA((prev) => {
       const nextName = prev.nameDirty ? prev.name : sugA;
+      const keepManual = prev.leanMode === "manual" && prev.leanDirty;
       return {
         ...prev,
         name: nextName,
         code: prev.codeDirty ? prev.code : makeShortCode(nextName),
         capital: assigned.serviceA[0]?.name || assigned.basinsA[0]?.name || `${nextName} City`,
-        lean: prev.leanDirty
-          ? prev.lean
-          : Number(Math.max(-0.85, Math.min(0.85, parentMeta.lean + dPreviewA.leanDelta)).toFixed(2)),
+        leanMode: keepManual ? "manual" : "auto",
+        lean: keepManual ? prev.lean : indPreviewA.autoLean,
         serviceClusters: assigned.serviceA,
         resourceBasins: assigned.basinsA,
         defaultCoords: coordsA,
@@ -668,14 +744,14 @@ export default function StateBorderSplitterModal({
     });
     setSideB((prev) => {
       const nextName = prev.nameDirty ? prev.name : sugB;
+      const keepManual = prev.leanMode === "manual" && prev.leanDirty;
       return {
         ...prev,
         name: nextName,
         code: prev.codeDirty ? prev.code : makeShortCode(nextName),
         capital: assigned.serviceB[0]?.name || assigned.basinsB[0]?.name || `${nextName} City`,
-        lean: prev.leanDirty
-          ? prev.lean
-          : Number(Math.max(-0.85, Math.min(0.85, parentMeta.lean + dPreviewB.leanDelta)).toFixed(2)),
+        leanMode: keepManual ? "manual" : "auto",
+        lean: keepManual ? prev.lean : indPreviewB.autoLean,
         serviceClusters: assigned.serviceB,
         resourceBasins: assigned.basinsB,
         defaultCoords: coordsB,
@@ -688,6 +764,7 @@ export default function StateBorderSplitterModal({
     splitResult?.svgPathDB,
     parentMeta,
     targetStateName,
+    parties,
   ]);
 
   const derivedA = useMemo(() => {
@@ -715,6 +792,30 @@ export default function StateBorderSplitterModal({
       areaShare: splitResult?.areaShareB ?? 0.5,
     });
   }, [parentMeta, sideB.serviceClusters, sideB.resourceBasins, mode, splitResult?.areaShareB]);
+
+  const industryEvalA = useMemo(
+    () =>
+      computeIndustryDrivenPartisanLean({
+        geoEndowments: derivedA.geoEndowments,
+        srvEndowments: derivedA.srvEndowments,
+        serviceClusters: sideA.serviceClusters,
+        resourceBasins: sideA.resourceBasins,
+        parties,
+      }),
+    [derivedA, sideA.serviceClusters, sideA.resourceBasins, parties]
+  );
+
+  const industryEvalB = useMemo(
+    () =>
+      computeIndustryDrivenPartisanLean({
+        geoEndowments: derivedB.geoEndowments,
+        srvEndowments: derivedB.srvEndowments,
+        serviceClusters: sideB.serviceClusters,
+        resourceBasins: sideB.resourceBasins,
+        parties,
+      }),
+    [derivedB, sideB.serviceClusters, sideB.resourceBasins, parties]
+  );
 
   const estimates = useMemo(() => {
     if (mode !== "split" || !splitResult?.ok || !parentMeta) {
@@ -885,11 +986,13 @@ export default function StateBorderSplitterModal({
     setSaving(true);
     try {
       if (mode === "edit_clusters") {
+        const modeA = sideA.leanMode === "manual" ? "manual" : "auto";
         await onSaveClusterEdits?.(geoInfo.customState?.id || targetStateName, {
           name: sideA.name,
           code: sideA.code,
           capital: sideA.capital,
-          lean: sideA.lean,
+          leanMode: modeA,
+          lean: modeA === "auto" ? industryEvalA.autoLean : sideA.lean,
           serviceClusters: sideA.serviceClusters,
           resourceBasins: sideA.resourceBasins,
         });
@@ -902,13 +1005,16 @@ export default function StateBorderSplitterModal({
         return;
       }
 
+      const modeA = sideA.leanMode === "manual" ? "manual" : "auto";
+      const modeB = sideB.leanMode === "manual" ? "manual" : "auto";
       await onConfirmSplit?.({
         parentStateName: targetStateName,
         childA: {
           name: sideA.name,
           code: sideA.code,
           capital: sideA.capital,
-          lean: sideA.lean,
+          leanMode: modeA,
+          lean: modeA === "auto" ? industryEvalA.autoLean : sideA.lean,
           svgPolygons: splitResult.polygonsA,
           svgPathD: splitResult.svgPathDA,
           centroid: splitResult.centroidA,
@@ -920,7 +1026,8 @@ export default function StateBorderSplitterModal({
           name: sideB.name,
           code: sideB.code,
           capital: sideB.capital,
-          lean: sideB.lean,
+          leanMode: modeB,
+          lean: modeB === "auto" ? industryEvalB.autoLean : sideB.lean,
           svgPolygons: splitResult.polygonsB,
           svgPathD: splitResult.svgPathDB,
           centroid: splitResult.centroidB,
@@ -1266,6 +1373,7 @@ export default function StateBorderSplitterModal({
                 sideConfig={sideA}
                 onChangeSide={setSideA}
                 derived={derivedA}
+                industryEval={industryEvalA}
                 areaShare={mode === "split" ? splitResult?.areaShareA ?? 0.5 : 1}
                 estSharePct={estimates.shareA}
                 estEv={estimates.evA}
@@ -1282,6 +1390,7 @@ export default function StateBorderSplitterModal({
                   sideConfig={sideB}
                   onChangeSide={setSideB}
                   derived={derivedB}
+                  industryEval={industryEvalB}
                   areaShare={splitResult?.areaShareB ?? 0.5}
                   estSharePct={estimates.shareB}
                   estEv={estimates.evB}

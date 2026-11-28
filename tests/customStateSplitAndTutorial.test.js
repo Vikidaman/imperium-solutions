@@ -9,7 +9,9 @@ import {
   splitStateInSimulation,
   updateCustomStateClustersInSimulation,
   restoreRootStateInSimulation,
+  upsertPoliticalPartyInState,
 } from "../server/engine.js";
+import { PRIMARY_SECTOR_CATALOG } from "../server/simplifiedSeedConfig.js";
 import { getUsStateEndowment } from "../src/data/usGeographicEndowments.js";
 import { getUsStateServicesEndowment } from "../src/data/usServicesEndowments.js";
 import {
@@ -24,6 +26,9 @@ import {
   splitPolygonsByPolyline,
   assignClustersByGeography,
   getPolygonsBoundingBox,
+  filterCountiesForSplitPolygons,
+  computeIndustryDrivenPartisanLean,
+  deriveEndowmentsFromClusters,
 } from "../src/utils/statePolygonSplitter.js";
 import { handleWorkerRequest } from "../worker.js";
 
@@ -383,5 +388,170 @@ describe("Map Creator Tutorial & Border-Drawing State Splitter", () => {
     assert.equal(pubGet.status, 200);
     const pubJson = await pubGet.json();
     assert.equal(pubJson.session.state.customStates.length, 2);
+  });
+
+  it("filters county geometries cleanly for split states including tiny single-county fallback", () => {
+    const caPolys = loadRealStatePolygons("California");
+    const box = getPolygonsBoundingBox(caPolys);
+    const midY = (box.minY + box.maxY) / 2;
+    const caSplit = splitPolygonsByPolyline(caPolys, [
+      [box.minX - 25, midY],
+      [box.maxX + 25, midY],
+    ]);
+    assert.equal(caSplit.ok, true);
+
+    const countiesAtlas = JSON.parse(
+      fs.readFileSync("node_modules/us-atlas/counties-10m.json", "utf-8")
+    );
+    const caCounties = topojson
+      .feature(countiesAtlas, countiesAtlas.objects.counties)
+      .features.filter((f) => String(f.id || "").padStart(5, "0").startsWith("06"));
+    assert.equal(caCounties.length, 58);
+
+    const northCounties = filterCountiesForSplitPolygons(
+      caCounties,
+      caSplit.polygonsA,
+      "California",
+      "06"
+    );
+    const southCounties = filterCountiesForSplitPolygons(
+      caCounties,
+      caSplit.polygonsB,
+      "California",
+      "06"
+    );
+    assert.ok(northCounties.length > 5 && northCounties.length < 58);
+    assert.ok(southCounties.length > 5 && southCounties.length < 58);
+
+    // Tiny micro-split inside Bay Area -> must fall back to nearest county (>= 1), not all 58 counties
+    const sfPt = projectGeoPointForState(-122.419, 37.774, "California");
+    const tinySquare = [
+      [
+        [sfPt[0] - 0.1, sfPt[1] - 0.1],
+        [sfPt[0] + 0.1, sfPt[1] - 0.1],
+        [sfPt[0] + 0.1, sfPt[1] + 0.1],
+        [sfPt[0] - 0.1, sfPt[1] + 0.1],
+      ],
+    ];
+    const tinyCounties = filterCountiesForSplitPolygons(caCounties, tinySquare, "California", "06");
+    assert.ok(tinyCounties.length >= 1 && tinyCounties.length <= 4);
+  });
+
+  it("auto-calculates state baseline partisan lean from dominant industry and party primarySector platform while preserving fatigue shifts", () => {
+    const state = buildSimplifiedSeed();
+    evaluateSimulation(state);
+
+    const caPolys = loadRealStatePolygons("California");
+    const box = getPolygonsBoundingBox(caPolys);
+    const midY = (box.minY + box.maxY) / 2;
+    const caSplit = splitPolygonsByPolyline(caPolys, [
+      [box.minX - 25, midY],
+      [box.maxX + 25, midY],
+    ]);
+    assert.equal(caSplit.ok, true);
+
+    const assigned = assignClustersByGeography({
+      serviceClusters: getUsStateServicesEndowment("California").primaryClusters,
+      resourceBasins: getUsStateEndowment("California").primaryBasins,
+      polygonsA: caSplit.polygonsA,
+      polygonsB: caSplit.polygonsB,
+      rootStateName: "California",
+    });
+
+    // Tech-heavy Bay Area partition vs oil/ag heavy comparison
+    const bayServices = assigned.serviceA.some((c) => c.type === "tech")
+      ? assigned.serviceA
+      : assigned.serviceB;
+    const bayDerived = deriveEndowmentsFromClusters({
+      serviceClusters: bayServices,
+      resourceBasins: [],
+      parentGeo: getUsStateEndowment("California"),
+      parentSrv: getUsStateServicesEndowment("California"),
+      areaShare: 0.45,
+    });
+    const bayIndustry = computeIndustryDrivenPartisanLean({
+      geoEndowments: bayDerived.geoEndowments,
+      srvEndowments: bayDerived.srvEndowments,
+      serviceClusters: bayServices,
+      resourceBasins: [],
+      parties: state.politicalParties,
+    });
+    assert.equal(bayIndustry.dominantSector, "technology");
+    assert.ok(
+      bayIndustry.autoLean > 0.08,
+      `Expected Democratic industry lean for tech hub, got ${bayIndustry.autoLean}`
+    );
+
+    const wyIndustry = computeIndustryDrivenPartisanLean({
+      geoEndowments: getUsStateEndowment("Wyoming"),
+      srvEndowments: getUsStateServicesEndowment("Wyoming"),
+      serviceClusters: getUsStateServicesEndowment("Wyoming").primaryClusters,
+      resourceBasins: getUsStateEndowment("Wyoming").primaryBasins,
+      parties: state.politicalParties,
+    });
+    assert.equal(wyIndustry.dominantSector, "energy_mining");
+    assert.ok(
+      wyIndustry.autoLean < -0.08,
+      `Expected Republican industry lean for energy/mining state, got ${wyIndustry.autoLean}`
+    );
+
+    // Split California and verify auto-calculated lean persists & reacts to cluster updates
+    const res = splitStateInSimulation(
+      state,
+      {
+        parentStateName: "California",
+        childA: {
+          name: "Tech California",
+          code: "TCA",
+          svgPolygons: caSplit.polygonsA,
+          leanMode: "auto",
+          serviceClusters: bayServices,
+          resourceBasins: [],
+        },
+        childB: {
+          name: "Valley Resource",
+          code: "VRC",
+          svgPolygons: caSplit.polygonsB,
+          leanMode: "auto",
+          serviceClusters: [],
+          resourceBasins: [
+            { id: "test_oil", name: "Permian West Basin", type: "oil_gas", intensity: 175, coords: [-119.5, 35.4] },
+            { id: "test_min", name: "Mojave Lithium", type: "mineral", intensity: 165, coords: [-115.5, 34.8] },
+          ],
+        },
+      },
+      "@vikidaman"
+    );
+    const [techState, oilState] = res.created;
+    assert.equal(techState.dominantSector, "technology");
+    assert.ok(techState.lean > 0.08);
+    assert.equal(oilState.dominantSector, "energy_mining");
+    assert.ok(oilState.lean < -0.05);
+
+    // Swap Democratic -> energy_mining & Republican -> technology via Party Studio upsert
+    assert.ok(PRIMARY_SECTOR_CATALOG.technology && PRIMARY_SECTOR_CATALOG.energy_mining);
+    upsertPoliticalPartyInState(state, { name: "Democratic", primarySector: "energy_mining" }, "Democratic");
+    upsertPoliticalPartyInState(state, { name: "Republican", primarySector: "technology" }, "Republican");
+    const techResAfterSwap = state.electionForecast.stateResults.find((s) => s.stateName === "Tech California");
+    const oilResAfterSwap = state.electionForecast.stateResults.find((s) => s.stateName === "Valley Resource");
+    assert.ok(techResAfterSwap.industryAutoLean < 0, "Tech California autoLean must flip Republican when GOP champions Technology");
+    assert.ok(oilResAfterSwap.industryAutoLean > 0, "Valley Resource autoLean must flip Democratic when Dems champion Mining & Energy");
+
+    // Verify reconfiguring a split state's clusters recalculates auto lean automatically
+    const updatedOil = updateCustomStateClustersInSimulation(state, oilState.id, {
+      leanMode: "auto",
+      serviceClusters: [
+        { id: "new_tech_1", name: "Bakersfield Cloud", type: "tech", intensity: 190, coords: [-119.0, 35.3] },
+      ],
+      resourceBasins: [],
+    });
+    assert.equal(updatedOil.dominantSector, "technology");
+
+    // Dynamic post-configuration economic performance & Government Fatigue still shift incumbent share
+    const lowFatiguePct = state.electionForecast.nationalPolls.find((p) => p.name === state.nations[0].rulingParty).pollPct;
+    state.nations[0].governmentFatigue = 80;
+    evaluateSimulation(state);
+    const highFatiguePct = state.electionForecast.nationalPolls.find((p) => p.name === state.nations[0].rulingParty).pollPct;
+    assert.ok(highFatiguePct < lowFatiguePct, "Government fatigue must still erode incumbent share regardless of industry baselines");
   });
 });

@@ -469,6 +469,75 @@ export const US_STATE_ELECTORAL_DATA = {
   Wyoming: { ev: 3, lean: -0.44 },
 };
 
+export const PRIMARY_SECTOR_CATALOG = {
+  technology: {
+    id: "technology",
+    label: "Technology & Digital Capitals",
+    shortLabel: "Technology Sector",
+    color: "#38bdf8",
+    description:
+      "Cloud infrastructure, semiconductors, software & AI capitals (e.g. Silicon Valley, Seattle).",
+  },
+  research_stem: {
+    id: "research_stem",
+    label: "STEM, Universities & Bio-R&D",
+    shortLabel: "STEM & Research",
+    color: "#a855f7",
+    description:
+      "Research universities, life sciences, biotech corridors & high-skill laboratories.",
+  },
+  finance: {
+    id: "finance",
+    label: "Capital Markets & Finance",
+    shortLabel: "Finance & Markets",
+    color: "#10b981",
+    description:
+      "Wall Street banking, asset management, corporate headquarters & financial clearing hubs.",
+  },
+  energy_mining: {
+    id: "energy_mining",
+    label: "Energy, Oil/Gas & Mining",
+    shortLabel: "Mining & Energy",
+    color: "#f59e0b",
+    description:
+      "Hydrocarbon basins, critical minerals, coal/metals extraction & industrial energy.",
+  },
+  agriculture: {
+    id: "agriculture",
+    label: "Agriculture & Agribusiness",
+    shortLabel: "Agriculture",
+    color: "#84cc16",
+    description:
+      "Arable farmland, grain/livestock heartland & agricultural processing corridors.",
+  },
+  logistics_ports: {
+    id: "logistics_ports",
+    label: "Ports, Freight & Industrial Logistics",
+    shortLabel: "Ports & Logistics",
+    color: "#06b6d4",
+    description:
+      "Deepwater ports, inland waterways, rail/freight gateways & supply-chain hubs.",
+  },
+  hospitality_services: {
+    id: "hospitality_services",
+    label: "Hospitality, Tourism & Consumer Services",
+    shortLabel: "Hospitality & Retail",
+    color: "#ec4899",
+    description:
+      "Tourism gateways, leisure corridors, retail commerce & consumer amenity economies.",
+  },
+};
+
+export const PRIMARY_SECTOR_ORDER = [
+  "technology",
+  "research_stem",
+  "finance",
+  "energy_mining",
+  "agriculture",
+  "logistics_ports",
+  "hospitality_services",
+];
+
 export const DEFAULT_POLITICAL_PARTIES = [
   buildPartyWithTaxPosture({
     nation: "USA",
@@ -486,6 +555,7 @@ export const DEFAULT_POLITICAL_PARTIES = [
     healthcarePolicy: "Subsidized Healthcare",
     politicalAlignment: "Centre-Left",
     federalismPolicy: "moderate",
+    primarySector: "technology",
     platformSummary:
       "Progressive taxation, targeted infrastructure & STEM investment, and expanded social safety nets with moderate deficits.",
     defaultPolicies: {
@@ -522,6 +592,7 @@ export const DEFAULT_POLITICAL_PARTIES = [
     healthcarePolicy: "Private Healthcare",
     politicalAlignment: "Centre-Right",
     federalismPolicy: "states_rights",
+    primarySector: "energy_mining",
     platformSummary:
       "Lower income and corporate taxes to incentivize private investment, higher consumption reliance, and restrained social outlays.",
     defaultPolicies: {
@@ -558,6 +629,7 @@ export const DEFAULT_POLITICAL_PARTIES = [
     healthcarePolicy: "State-run Healthcare",
     politicalAlignment: "Progressive",
     federalismPolicy: "pro_federalist",
+    primarySector: "research_stem",
     platformSummary:
       "High top-end & corporate taxes funding landmark public education, green infrastructure, and universal human-rights charters.",
     defaultPolicies: {
@@ -594,6 +666,7 @@ export const DEFAULT_POLITICAL_PARTIES = [
     healthcarePolicy: "Private Healthcare",
     politicalAlignment: "Libertarian",
     federalismPolicy: "states_rights",
+    primarySector: "finance",
     platformSummary:
       "Minimal federal taxation, strict fiscal surplus targeting debt paydown, and deregulation over federally funded programs.",
     defaultPolicies: {
@@ -630,6 +703,7 @@ export const DEFAULT_POLITICAL_PARTIES = [
     healthcarePolicy: "Subsidized Healthcare",
     politicalAlignment: "Centrist",
     federalismPolicy: "moderate",
+    primarySector: "logistics_ports",
     platformSummary:
       "Near-balanced budgets paired with evidence-based capital investment into R&D, grid infrastructure, and workforce STEM training.",
     defaultPolicies: {

@@ -847,6 +847,7 @@ const InteractiveWorldMap = ({
               onUpdateCustomState={onUpdateCustomState}
               onRestoreRootState={onRestoreRootState}
               splitterRequest={splitterRequest}
+              onClearSplitterRequest={() => setSplitterRequest(null)}
             />
           </div>
 
@@ -1158,9 +1159,10 @@ const InteractiveWorldMap = ({
                     </div>
 
                     <div className="bg-slate-950/70 border border-slate-800/80 rounded-lg p-2.5">
-                      <div className="text-[10px] text-slate-400">Economic Leverage</div>
-                      <div className="font-mono font-bold text-white mt-0.5">
-                        {selectedState.elecState.federalism?.stateGdpGrowthPct}% Growth
+                      <div className="text-[10px] text-slate-400">Prominent Industry &amp; Growth</div>
+                      <div className="font-mono font-bold text-white mt-0.5 truncate">
+                        {selectedState.elecState.dominantSectorLabel || "Diversified"} ·{" "}
+                        {selectedState.elecState.federalism?.stateGdpGrowthPct}%
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
                         Res {selectedState.elecState.federalism?.resourceLeveragePct}% · Srv{" "}

@@ -7,6 +7,7 @@ import {
   DEFAULT_POLITICAL_PARTIES,
   FUNDING_TIERS,
   FEDERALISM_POLICY_CATALOG,
+  PRIMARY_SECTOR_CATALOG,
   STATE_FIPS_BY_NAME,
   POLICY_CATALOG,
   SOCIAL_POLICY_CATALOG,
@@ -27,6 +28,7 @@ import {
 } from "./servicesProductionEngine.js";
 import {
   deriveEndowmentsFromClusters,
+  computeIndustryDrivenPartisanLean,
   polygonsToSvgPathD,
   computePolygonsCentroid,
 } from "../src/utils/statePolygonSplitter.js";
@@ -40,6 +42,7 @@ export {
   calculateConsumerServices,
   computeTaxRatesFromPosture,
   FEDERALISM_POLICY_CATALOG,
+  PRIMARY_SECTOR_CATALOG,
   STATE_FIPS_BY_NAME,
 };
 
@@ -1252,6 +1255,7 @@ export function computeElectionSimulation(state = {}) {
     const publicSafetyScore = pol.publicSafety?.enacted === false ? -1 : (FUNDING_TIERS[pol.publicSafety?.funding]?.tierScore ?? 1);
     const socialEval = evaluateSocialPolicies({ socialPolicies: p.socialPolicies }, p);
     const federalismPolicy = FEDERALISM_POLICY_CATALOG[p.federalismPolicy] ? p.federalismPolicy : "moderate";
+    const primarySector = PRIMARY_SECTOR_CATALOG[p.primarySector] ? p.primarySector : "technology";
 
     const leftRightScore = Math.max(
       -1.2,
@@ -1287,6 +1291,7 @@ export function computeElectionSimulation(state = {}) {
       color: p.color || "#94a3b8",
       politicalAlignment: p.politicalAlignment || "Custom",
       federalismPolicy,
+      primarySector,
       mode,
       baseTax,
       eduScore,
@@ -1314,6 +1319,7 @@ export function computeElectionSimulation(state = {}) {
       color: p.color,
       politicalAlignment: p.politicalAlignment,
       federalismPolicy: p.federalismPolicy,
+      primarySector: p.primarySector,
       isIncumbent: p.isIncumbent,
       pollPct: Number(((p.nationalScore / totalNatScore) * 100).toFixed(1)),
       humanRightsIndex: p.humanRightsIndex,
@@ -1382,15 +1388,30 @@ export function computeElectionSimulation(state = {}) {
     const stateBasins = cs ? cs.resourceBasins || [] : geo.primaryBasins || [];
     const stateClusters = cs ? cs.serviceClusters || [] : srv.primaryClusters || [];
 
+    const industryEval = computeIndustryDrivenPartisanLean({
+      geoEndowments: geo,
+      srvEndowments: srv,
+      serviceClusters: stateClusters,
+      resourceBasins: stateBasins,
+      parties,
+    });
+    const effectiveBaselineLean = cs
+      ? cs.leanMode === "manual"
+        ? Number(eMeta.lean ?? 0)
+        : industryEval.autoLean
+      : Number((industryEval.autoLean * 0.60 + Number(eMeta.lean ?? 0) * 0.40).toFixed(3));
+
     const scored = partyProfiles.map((p) => {
       const targetPos = p.leftRightScore;
-      const stateIdeologyPos = -eMeta.lean * 1.1;
+      const stateIdeologyPos = -effectiveBaselineLean * 1.1;
       const ideologyDistance = Math.abs(targetPos - stateIdeologyPos);
       const resourceAlignment =
         extractiveScore * (p.mode < 0.5 ? 0.35 : -0.18) +
         agriScore * (p.infraScore * 0.08 + (p.mode < 0.5 ? 0.18 : 0)) +
         stemScore * (p.innovScore * 0.14 + (p.humanRightsIndex / 100) * 0.25) +
         urbanScore * (p.govScore * 0.10 + (p.mode > 0.5 ? 0.22 : -0.10));
+      const primarySectorBonus =
+        (industryEval.partySectorAffinities?.[p.name]?.bonus || 0) * 0.75;
 
       const baseLogit = Math.log(Math.max(0.06, Number(p.party.currentSupport ?? 0.08)));
       const oppDiv = Math.max(1, partyProfiles.length - 1);
@@ -1401,6 +1422,7 @@ export function computeElectionSimulation(state = {}) {
         baseLogit -
         ideologyDistance * 1.75 +
         resourceAlignment +
+        primarySectorBonus +
         stateFatigueTerm;
 
       return { name: p.name, color: p.color, expVal: Math.exp(Math.max(-6, Math.min(6, logit))) };
@@ -1547,7 +1569,7 @@ export function computeElectionSimulation(state = {}) {
       const senSeat1 = congSorted[0]?.name || winner.name;
       const structuralScored = partyProfiles.map((p) => {
         const targetPos = p.leftRightScore;
-        const dist = Math.abs(targetPos - -eMeta.lean * 1.15);
+        const dist = Math.abs(targetPos - -effectiveBaselineLean * 1.15);
         return {
           name: p.name,
           score: Math.log(Math.max(0.06, Number(p.party.currentSupport ?? 0.08))) - dist * 2.1 + (p.isIncumbent ? midtermFatigueWave * 0.7 : 0),
@@ -1572,7 +1594,7 @@ export function computeElectionSimulation(state = {}) {
           (servicesLeveragePct - 68) * 0.10
       )
     );
-    const localMomentumShift = -eMeta.lean * 0.45;
+    const localMomentumShift = -effectiveBaselineLean * 0.45;
     const stateExit = buildExitPollsAndDemographics(partyProfiles, oppDivGlobal, {
       approvalPct: stateApprovalPct,
       growth: stateGdpGrowthPct,
@@ -1603,6 +1625,12 @@ export function computeElectionSimulation(state = {}) {
       svgPathD: cs?.svgPathD || null,
       centroid: cs?.centroid || null,
       svgPolygons: cs?.svgPolygons || null,
+      dominantSector: industryEval.dominantSector,
+      dominantSectorLabel: PRIMARY_SECTOR_CATALOG[industryEval.dominantSector]?.shortLabel || "Diversified",
+      industryAutoLean: industryEval.autoLean,
+      effectiveBaselineLean,
+      leanMode: cs?.leanMode || "auto",
+      sectorScores: industryEval.sectorScores,
       ev: eMeta.ev,
       houseSeats: stateHouseCount,
       houseSeatSplit: stateHouseSeats,
@@ -1979,6 +2007,9 @@ export function ensureUsaState(state) {
         deficitTargetAsPercentOfGdp: Number(legacy.deficitTargetAsPercentOfGdp ?? tpl.deficitTargetAsPercentOfGdp),
         budgetAsPercentOfGdp: Number(legacy.budgetAsPercentOfGdp ?? tpl.budgetAsPercentOfGdp),
         platformSummary: legacy.platformSummary || tpl.platformSummary,
+        primarySector: PRIMARY_SECTOR_CATALOG[legacy.primarySector]
+          ? legacy.primarySector
+          : tpl.primarySector || "technology",
         defaultPolicies: legacy.defaultPolicies || cloneDefaultPolicies(tpl.name),
         socialPolicies: legacy.socialPolicies || cloneDefaultSocialPolicies(tpl.name),
       };
@@ -1999,6 +2030,7 @@ export function ensureUsaState(state) {
           corporateTaxRate: r.corporateTax,
           capitalGainsTaxRate: r.capitalGainsTax,
           salesTaxPreference: r.salesTax,
+          primarySector: PRIMARY_SECTOR_CATALOG[p.primarySector] ? p.primarySector : "technology",
           defaultPolicies: p.defaultPolicies || cloneDefaultPolicies(p.name, existingParties),
           socialPolicies: p.socialPolicies || cloneDefaultSocialPolicies(p.name, existingParties),
         });
@@ -3536,6 +3568,9 @@ export function upsertPoliticalPartyInState(state, payload = {}, targetName = nu
     federalismPolicy: FEDERALISM_POLICY_CATALOG[payload.federalismPolicy]
       ? payload.federalismPolicy
       : existing.federalismPolicy || "moderate",
+    primarySector: PRIMARY_SECTOR_CATALOG[payload.primarySector]
+      ? payload.primarySector
+      : existing.primarySector || "technology",
     platformSummary:
       payload.platformSummary ||
       existing.platformSummary ||
@@ -4491,7 +4526,7 @@ function resolveSplitParentInfo(state, parentStateName) {
   };
 }
 
-function buildCustomSplitStateRecord(childInput, derived, shareFrac, parentInfo, isDcRoot, actor) {
+function buildCustomSplitStateRecord(childInput, derived, shareFrac, parentInfo, isDcRoot, actor, parties = DEFAULT_POLITICAL_PARTIES) {
   const name = String(childInput.name || "").trim();
   const code = String(childInput.code || name.replace(/[^A-Za-z]/g, "").slice(0, 3) || "CS")
     .trim()
@@ -4512,10 +4547,6 @@ function buildCustomSplitStateRecord(childInput, derived, shareFrac, parentInfo,
   const basePopShare = Number(
     childInput.popShare ?? Math.max(0.0005, Number((parentInfo.popShare * (0.4 * areaShare + 0.6 * shareFrac)).toFixed(5)))
   );
-  const lean =
-    childInput.lean !== undefined && childInput.lean !== null
-      ? Number(childInput.lean)
-      : Number(Math.max(-0.85, Math.min(0.85, parentInfo.lean + derived.leanDelta)).toFixed(3));
 
   const clusters = (childInput.serviceClusters || []).map((c, i) => ({
     ...c,
@@ -4527,6 +4558,19 @@ function buildCustomSplitStateRecord(childInput, derived, shareFrac, parentInfo,
     id: b.id || `cbas_${Date.now().toString(36)}_${i}`,
     intensity: Math.max(10, Math.min(200, Number(b.intensity ?? 100))),
   }));
+
+  const industryEval = computeIndustryDrivenPartisanLean({
+    geoEndowments: derived.geoEndowments,
+    srvEndowments: derived.srvEndowments,
+    serviceClusters: clusters,
+    resourceBasins: basins,
+    parties,
+  });
+  const leanMode = childInput.leanMode === "manual" ? "manual" : "auto";
+  const lean =
+    leanMode === "manual" && childInput.lean !== undefined && childInput.lean !== null && Number.isFinite(Number(childInput.lean))
+      ? Number(Math.max(-0.85, Math.min(0.85, Number(childInput.lean))).toFixed(3))
+      : industryEval.autoLean;
 
   const roleSummary =
     String(childInput.role || "").trim() ||
@@ -4557,6 +4601,8 @@ function buildCustomSplitStateRecord(childInput, derived, shareFrac, parentInfo,
     houseSeats,
     ev,
     lean,
+    leanMode,
+    dominantSector: industryEval.dominantSector,
     serviceClusters: clusters,
     resourceBasins: basins,
     geoEndowments: derived.geoEndowments,
@@ -4643,13 +4689,15 @@ export function splitStateInSimulation(state, payload = {}, actor = "Cartographe
     seatsB = Math.max(1, parentInfo.houseSeats - seatsA);
   }
 
+  const activeParties = state.politicalParties || DEFAULT_POLITICAL_PARTIES;
   const stateAObj = buildCustomSplitStateRecord(
     { ...childA, houseSeats: seatsA },
     derivedA,
     shareA,
     parentInfo,
     isDcRoot,
-    actor
+    actor,
+    activeParties
   );
   const stateBObj = buildCustomSplitStateRecord(
     { ...childB, houseSeats: seatsB },
@@ -4657,7 +4705,8 @@ export function splitStateInSimulation(state, payload = {}, actor = "Cartographe
     shareB,
     parentInfo,
     isDcRoot,
-    actor
+    actor,
+    activeParties
   );
 
   let nextList = Array.isArray(state.customStates) ? [...state.customStates] : [];
@@ -4702,7 +4751,12 @@ export function updateCustomStateClustersInSimulation(state, stateKey, payload =
   if (payload.role !== undefined && String(payload.role).trim()) {
     curr.role = String(payload.role).trim();
   }
-  if (payload.lean !== undefined && Number.isFinite(Number(payload.lean))) {
+  if (payload.leanMode === "auto" || payload.leanMode === "manual") {
+    curr.leanMode = payload.leanMode;
+  } else if (!curr.leanMode) {
+    curr.leanMode = "auto";
+  }
+  if (payload.lean !== undefined && Number.isFinite(Number(payload.lean)) && curr.leanMode === "manual") {
     curr.lean = Number(Math.max(-0.85, Math.min(0.85, Number(payload.lean))).toFixed(3));
   }
   if (Array.isArray(payload.serviceClusters)) {
@@ -4730,6 +4784,17 @@ export function updateCustomStateClustersInSimulation(state, stateKey, payload =
 
   curr.geoEndowments = derived.geoEndowments;
   curr.srvEndowments = derived.srvEndowments;
+  const industryEval = computeIndustryDrivenPartisanLean({
+    geoEndowments: derived.geoEndowments,
+    srvEndowments: derived.srvEndowments,
+    serviceClusters: curr.serviceClusters || [],
+    resourceBasins: curr.resourceBasins || [],
+    parties: state.politicalParties || DEFAULT_POLITICAL_PARTIES,
+  });
+  curr.dominantSector = industryEval.dominantSector;
+  if (curr.leanMode !== "manual") {
+    curr.lean = industryEval.autoLean;
+  }
   const baselineSum = Math.max(20, Number(curr.baselineClusterSum || 100));
   const baselineGdp = Number(curr.baselineGdpShare || curr.gdpShare || 0.01);
   const intensityScale = Math.max(0.55, Math.min(1.65, 0.55 + 0.45 * (derived.clusterScoreSum / baselineSum)));

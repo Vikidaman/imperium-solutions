@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect, useRef } from "react";
 import {
   Layers,
   Plus,
@@ -32,7 +32,10 @@ import {
   getEffectiveProjectedStateFeatures,
   projectGeoPointForState,
 } from "../utils/usMapProjection";
-import { pointInRings } from "../utils/statePolygonSplitter";
+import {
+  filterCountiesForSplitPolygons,
+  invertGeoPointForState,
+} from "../utils/statePolygonSplitter";
 import MapCreatorDrawer from "./MapCreatorDrawer";
 import MapCreatorTutorialModal from "./MapCreatorTutorialModal";
 import StateBorderSplitterModal from "./StateBorderSplitterModal";
@@ -62,30 +65,14 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
       }
     };
 
-    const getFeatCenterLonLat = (feat) => {
-      let sLon = 0;
-      let sLat = 0;
-      let cnt = 0;
-      iterateRings(feat.geometry, (ring) => {
-        for (const [rawLon, lat] of ring) {
-          sLon += normLon(rawLon);
-          sLat += lat;
-          cnt++;
-        }
-      });
-      return cnt ? [sLon / cnt, sLat / cnt] : [0, 0];
-    };
-
-    // If inspecting a custom split state, filter counties inside its drawn border polygons
+    // If inspecting a custom split state, filter counties inside its drawn border polygons (or nearest fallback)
     if (customState?.svgPolygons?.length > 0) {
-      const insideFeats = feats.filter((feat) => {
-        const [cLon, cLat] = getFeatCenterLonLat(feat);
-        const svgPt = projectGeoPointForState(cLon, cLat, rootStateName);
-        return pointInRings(svgPt, customState.svgPolygons);
-      });
-      if (insideFeats.length > 0) {
-        feats = insideFeats;
-      }
+      feats = filterCountiesForSplitPolygons(
+        feats,
+        customState.svgPolygons,
+        rootStateName,
+        fips
+      );
     }
 
     let minLon = Infinity;
@@ -165,7 +152,7 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
       let bestBasinDist = Infinity;
       for (const b of basins) {
         if (!Array.isArray(b.coords)) continue;
-        const dist = Math.hypot(cLon - normLon(b.coords[0]), cLat - cl.coords[1]);
+        const dist = Math.hypot(cLon - normLon(b.coords[0]), cLat - b.coords[1]);
         resourcePull += Math.exp(-(dist * dist) / 1.15) * ((b.intensity ?? 100) / 100);
         if (dist < bestBasinDist) {
           bestBasinDist = dist;
@@ -201,7 +188,23 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
       };
     });
 
-    return { paths };
+    let splitBorderPathD = "";
+    if (customState?.svgPolygons?.length > 0) {
+      splitBorderPathD = customState.svgPolygons
+        .filter((ring) => Array.isArray(ring) && ring.length >= 3)
+        .map((ring) => {
+          let seg = "";
+          for (let i = 0; i < ring.length; i++) {
+            const [lon, lat] = invertGeoPointForState(ring[i][0], ring[i][1], rootStateName);
+            const [px, py] = projPt(lon, lat);
+            seg += `${i === 0 ? "M" : "L"}${px.toFixed(1)},${py.toFixed(1)}`;
+          }
+          return seg + "Z";
+        })
+        .join(" ");
+    }
+
+    return { paths, splitBorderPathD };
   }, [fips, rootStateName, customState, stateName, stateMetric, activeMap, stateColor]);
 
   const hovered = countyModel.paths.find((p) => p.id === hoveredCountyId) || null;
@@ -209,9 +212,16 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
   return (
     <div className="bg-[#070d18] border border-slate-800 rounded-xl p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <span className="font-bold text-cyan-300">
-          {stateName} — County-Level Impression ({countyModel.paths.length} Counties)
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-bold text-cyan-300">
+            {stateName} — County-Level Impression ({countyModel.paths.length} Counties)
+          </span>
+          {customState && (
+            <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9.5px] font-bold uppercase">
+              Split from {rootStateName}
+            </span>
+          )}
+        </div>
         <span className="text-slate-400">
           {hovered ? `${hovered.name} (${hovered.profile})` : "Hover any county polygon to inspect local footprint"}
         </span>
@@ -234,6 +244,16 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
             </title>
           </path>
         ))}
+        {countyModel.splitBorderPathD && (
+          <path
+            d={countyModel.splitBorderPathD}
+            fill="none"
+            stroke="#22d3ee"
+            strokeWidth="1.6"
+            strokeDasharray="5 3"
+            className="pointer-events-none"
+          />
+        )}
       </svg>
     </div>
   );
@@ -251,6 +271,7 @@ export default function UnifiedUsAtlas({
   onUpdateCustomState,
   onRestoreRootState,
   splitterRequest = null,
+  onClearSplitterRequest,
   compactMode = false,
   onOpenFullAtlas,
 }) {
@@ -285,15 +306,22 @@ export default function UnifiedUsAtlas({
     }
   }, [initialMapId]);
 
+  const lastHandledSplitSeqRef = useRef(0);
+
   useEffect(() => {
-    if (splitterRequest && splitterRequest.seq) {
+    if (
+      splitterRequest &&
+      splitterRequest.seq &&
+      splitterRequest.seq !== lastHandledSplitSeqRef.current
+    ) {
+      lastHandledSplitSeqRef.current = splitterRequest.seq;
       setSplitterModal({
         open: true,
         mode: splitterRequest.mode || "split",
-        stateName: splitterRequest.stateName || selectedStateName || "California",
+        stateName: splitterRequest.stateName || "California",
       });
     }
-  }, [splitterRequest, selectedStateName]);
+  }, [splitterRequest]);
 
   const customMaps = useMemo(() => {
     const raw = Array.isArray(state?.customMaps) ? state.customMaps : [];
@@ -1036,7 +1064,11 @@ export default function UnifiedUsAtlas({
           mode={splitterModal.mode}
           targetStateName={splitterModal.stateName}
           customStates={customStatesList}
-          onClose={() => setSplitterModal((m) => ({ ...m, open: false }))}
+          parties={state?.politicalParties}
+          onClose={() => {
+            setSplitterModal((m) => ({ ...m, open: false }));
+            onClearSplitterRequest?.();
+          }}
           onConfirmSplit={async (splitPayload) => {
             const res = await onSplitState?.(splitPayload);
             if (res?.created?.[0]?.name) {
