@@ -14,10 +14,14 @@ import {
   Lock,
   LogOut,
   Vote,
+  Users,
 } from "lucide-react";
 import InteractiveWorldMap from "./components/InteractiveWorldMap";
 import DirectorLoginPortal from "./components/DirectorLoginPortal";
 import { computeTaxRatesFromPosture } from "../server/simplifiedSeedConfig";
+import { ROLE_PRESETS, userHasPermission } from "./data/authRolesConfig";
+
+const AdminAccessModal = lazy(() => import("./components/AdminAccessModal"));
 
 const MarketsAndTechView = lazy(() => import("./components/MarketsAndTechView"));
 const LedgerAndTimeView = lazy(() => import("./components/LedgerAndTimeView"));
@@ -91,8 +95,20 @@ export default function App() {
     return localStorage.getItem("imperium_director_2fa_token") || "";
   });
   const [isDirector, setIsDirector] = useState(false);
+  const [authUser, setAuthUser] = useState(null);
+  const [showAdminAccessModal, setShowAdminAccessModal] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const isReadOnly = !isDirector;
+  const hasPerm = useCallback(
+    (permKey) => Boolean(isDirector && userHasPermission(authUser, permKey)),
+    [isDirector, authUser]
+  );
+  const canEditTime = hasPerm("manage_time_ledger");
+  const canEditFiscal = hasPerm("manage_fiscal_monetary");
+  const canEditParties = hasPerm("manage_parties");
+  const canEditElections = hasPerm("manage_elections");
+  const canEditMarkets = hasPerm("manage_markets_tech");
+  const canManageUsers = hasPerm("manage_users");
   const [activeSessionId, setActiveSessionId] = useState("interstellar-default");
   const [sessionData, setSessionData] = useState(null);
   const [ledgerHistory, setLedgerHistory] = useState([]);
@@ -128,30 +144,38 @@ export default function App() {
   }, []);
 
   // Verify saved 2FA session token on load
-  useEffect(() => {
+  const refreshAuthStatus = useCallback(() => {
     if (!directorToken) {
       setIsDirector(false);
+      setAuthUser(null);
       setAuthChecking(false);
       return;
     }
     fetch(`/api/auth/status?token=${encodeURIComponent(directorToken)}`, {
       headers: { "X-Director-Key": directorToken },
+      cache: "no-store",
     })
       .then((r) => r.json())
       .then((data) => {
-        if (data.authenticated) {
+        if (data.authenticated && data.user) {
           setIsDirector(true);
+          setAuthUser(data.user);
           setShowLoginPortal(false);
           if (data.username) setActorName(data.username);
         } else {
           localStorage.removeItem("imperium_director_2fa_token");
           setDirectorToken("");
           setIsDirector(false);
+          setAuthUser(null);
         }
       })
       .catch(() => {})
       .finally(() => setAuthChecking(false));
   }, [directorToken]);
+
+  useEffect(() => {
+    refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
   const handleDirectorLogout = async () => {
     try {
@@ -168,8 +192,10 @@ export default function App() {
     localStorage.removeItem("imperium_director_2fa_token");
     setDirectorToken("");
     setIsDirector(false);
+    setAuthUser(null);
+    setShowAdminAccessModal(false);
     setShowLoginPortal(detectPrivatePortalRoute());
-    showToast("Logged out of Private Director Portal.");
+    showToast("Signed out of Telegram 2FA session.");
   };
 
   const getMutationHeaders = useCallback(() => {
@@ -181,13 +207,25 @@ export default function App() {
     };
   }, [isDirector, directorToken]);
 
-  const guardReadOnly = useCallback(() => {
-    if (isReadOnly) {
-      showToast("Public Spectator Mode (View-Only): Authenticate as Director to modify policies.");
-      return true;
-    }
-    return false;
-  }, [isReadOnly, showToast]);
+  const guardReadOnly = useCallback(
+    (requiredPerm = null) => {
+      if (isReadOnly) {
+        showToast("Public View (Read-Only): Sign in via Approved Telegram 2FA to make changes.");
+        return true;
+      }
+      const allowed = Array.isArray(requiredPerm)
+        ? requiredPerm.some((p) => hasPerm(p))
+        : requiredPerm
+        ? hasPerm(requiredPerm)
+        : true;
+      if (!allowed) {
+        showToast("Permission Denied: Your Telegram role does not have access to this action.");
+        return true;
+      }
+      return false;
+    },
+    [isReadOnly, hasPerm, showToast]
+  );
 
   const fetchSessionDetail = useCallback(async (id, isBackgroundPoll = false) => {
     const fetchStartedAt = Date.now();
@@ -271,7 +309,7 @@ export default function App() {
   }, [activeSessionId, fetchSessionDetail, showToast]);
 
   const handleTimeAction = async (body) => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_time_ledger")) return;
     const isAutoTick = body.command === "TIMER_TICK";
     if (
       isAutoTick &&
@@ -353,7 +391,7 @@ export default function App() {
 
   useEffect(() => {
     const isLive = sessionData?.state?.timeManager?.isLive;
-    if (!isLive || isReadOnly) return;
+    if (!isLive || !canEditTime) return;
 
     let inFlight = false;
     const interval = setInterval(async () => {
@@ -375,10 +413,14 @@ export default function App() {
     }, 3000);
 
     return () => clearInterval(interval);
-  }, [sessionData?.state?.timeManager?.isLive, isReadOnly, activeSessionId]);
+  }, [sessionData?.state?.timeManager?.isLive, canEditTime, activeSessionId]);
 
   const handleUpdateNation = async (nationId, updates) => {
-    if (guardReadOnly()) return;
+    const needPerm =
+      updates?.rulingParty !== undefined
+        ? ["manage_parties", "manage_fiscal_monetary"]
+        : "manage_fiscal_monetary";
+    if (guardReadOnly(needPerm)) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -406,7 +448,7 @@ export default function App() {
   };
 
   const handleUpsertParty = (payload, originalPartyName = null) => {
-    if (guardReadOnly()) return Promise.resolve();
+    if (guardReadOnly("manage_parties")) return Promise.resolve();
     const mySeq = ++partySaveSeqRef.current;
     lastMutationTimeRef.current = Date.now();
 
@@ -544,7 +586,7 @@ export default function App() {
   };
 
   const handleDeleteParty = async (partyName) => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_parties")) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -582,7 +624,7 @@ export default function App() {
     scheduleOnly = false,
     schedule = null,
   } = {}) => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_elections")) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -618,7 +660,7 @@ export default function App() {
   };
 
   const handleUpdateMarket = async (nationId, payload) => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_markets_tech")) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -646,7 +688,7 @@ export default function App() {
   };
 
   const handleUpdateCompanion = async (payload) => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_markets_tech")) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -671,7 +713,7 @@ export default function App() {
   };
 
   const handleResetScenario = async () => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_time_ledger")) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -697,7 +739,7 @@ export default function App() {
   };
 
   const handleCreateNewScenario = async (payload) => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_time_ledger")) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -717,7 +759,7 @@ export default function App() {
   };
 
   const handleRollbackSession = async (targetQuarter, targetId) => {
-    if (guardReadOnly()) return;
+    if (guardReadOnly("manage_time_ledger")) return;
     mutationInFlightRef.current += 1;
     lastMutationTimeRef.current = Date.now();
     try {
@@ -753,13 +795,15 @@ export default function App() {
   if (!authChecking && showLoginPortal && !isDirector) {
     return (
       <DirectorLoginPortal
-        onAuthenticated={({ token, username }) => {
+        onAuthenticated={({ token, username, user }) => {
           localStorage.setItem("imperium_director_2fa_token", token);
           setDirectorToken(token);
           setIsDirector(true);
+          if (user) setAuthUser(user);
           setShowLoginPortal(false);
           if (username) setActorName(username);
-          showToast(`Welcome, Director ${username || ""}! Edit privileges unlocked.`);
+          const roleLabel = ROLE_PRESETS[user?.role]?.label || "Authenticated";
+          showToast(`Signed in via Telegram 2FA as ${username || "User"} (${roleLabel}).`);
         }}
         onSwitchToPublicView={() => {
           setShowLoginPortal(false);
@@ -785,6 +829,17 @@ export default function App() {
 
   const state = sessionData.state;
   const tm = state.timeManager || {};
+  const activeTabCanEdit =
+    activeTab === "map"
+      ? canEditFiscal
+      : activeTab === "parties"
+      ? canEditParties || canEditElections
+      : activeTab === "markets"
+      ? canEditMarkets
+      : activeTab === "ledger"
+      ? canEditTime
+      : false;
+  const currentRoleLabel = ROLE_PRESETS[authUser?.role]?.label || authUser?.role || "Member";
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
@@ -846,7 +901,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right: Simulation Date, Time Controls & Director Lock */}
+          {/* Right: Simulation Date, Time Controls & Telegram 2FA Account */}
           <div className="flex flex-wrap items-center gap-2 text-xs relative">
             {toast && (
               <div className="text-[11px] px-2.5 py-1 rounded-full bg-cyan-950/90 border border-cyan-500/40 text-cyan-200 flex items-center gap-1.5">
@@ -866,7 +921,7 @@ export default function App() {
               </span>
             </div>
 
-            {!isReadOnly && (
+            {canEditTime && (
               <>
                 <button
                   onClick={() => {
@@ -946,24 +1001,42 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowLoginPortal(true)}
-                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-cyan-500/15 text-slate-300 hover:text-cyan-300 border border-slate-800 hover:border-cyan-500/40 flex items-center gap-1.5 cursor-pointer transition"
-                title="Read-only Spectator view — Click to sign in as Director"
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-sky-500/15 text-slate-300 hover:text-sky-300 border border-slate-800 hover:border-sky-500/40 flex items-center gap-1.5 cursor-pointer transition"
+                title="Public Read-Only View (No login required) — Approved users can sign in with Telegram 2FA"
               >
                 <Eye className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="text-[11px] font-semibold">Spectator View</span>
+                <span className="text-[11px] font-semibold">Public View · Sign In (2FA)</span>
                 <Lock className="w-3 h-3 text-slate-500" />
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={handleDirectorLogout}
-                className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-300 border border-emerald-500/30 hover:border-rose-500/40 flex items-center gap-1.5 cursor-pointer transition"
-                title="Lock Private Director Portal"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span className="text-[11px] font-semibold">Director</span>
-                <LogOut className="w-3 h-3" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {canManageUsers && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminAccessModal(true)}
+                    className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 flex items-center gap-1.5 cursor-pointer transition"
+                    title="Manage Approved Telegram Users & Granular Permissions"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span className="text-[11px] font-semibold">Users &amp; 2FA</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleDirectorLogout}
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-300 border border-emerald-500/30 hover:border-rose-500/40 flex items-center gap-1.5 cursor-pointer transition"
+                  title={`Signed in as ${authUser?.username ? `@${authUser.username}` : authUser?.displayName || actorName} (${currentRoleLabel}) — Click to Sign Out`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span className="text-[11px] font-semibold max-w-[140px] truncate">
+                    {authUser?.username ? `@${authUser.username}` : authUser?.displayName || actorName}
+                  </span>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-950/60 text-emerald-200 uppercase hidden sm:inline">
+                    {currentRoleLabel}
+                  </span>
+                  <LogOut className="w-3 h-3" />
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -972,7 +1045,7 @@ export default function App() {
       {/* Main Content Area */}
       <main
         className={`flex-1 max-w-[1650px] w-full mx-auto px-4 lg:px-8 py-6 ${
-          isReadOnly ? "read-only-spectator" : ""
+          !activeTabCanEdit ? "read-only-spectator" : ""
         }`}
       >
         <ErrorBoundary>
@@ -987,8 +1060,8 @@ export default function App() {
               <InteractiveWorldMap
                 state={state}
                 onUpdateNation={handleUpdateNation}
-                onResetScenario={handleResetScenario}
-                onRunElection={handleRunElection}
+                onResetScenario={canEditTime ? handleResetScenario : null}
+                onRunElection={canEditElections ? handleRunElection : null}
                 onOpenPartyStudio={() => {
                   setFocusedElectionState(null);
                   setPartiesSubTab("studio");
@@ -1004,7 +1077,7 @@ export default function App() {
                   setPartiesSubTab("elections");
                   setActiveTab("parties");
                 }}
-                isReadOnly={isReadOnly}
+                isReadOnly={!canEditFiscal}
               />
             )}
 
@@ -1013,7 +1086,9 @@ export default function App() {
                 state={state}
                 initialSubView={partiesSubTab}
                 initialSelectedState={focusedElectionState}
-                isReadOnly={isReadOnly}
+                isReadOnly={!canEditParties && !canEditElections}
+                canEditParties={canEditParties}
+                canEditElections={canEditElections}
                 onUpsertParty={handleUpsertParty}
                 onDeleteParty={handleDeleteParty}
                 onRunElection={handleRunElection}
@@ -1049,7 +1124,7 @@ export default function App() {
                 onUpdateMarket={handleUpdateMarket}
                 onUpdateCompanion={handleUpdateCompanion}
                 initialSubTab={marketsSubTab}
-                isReadOnly={isReadOnly}
+                isReadOnly={!canEditMarkets}
               />
             )}
 
@@ -1062,12 +1137,24 @@ export default function App() {
                 onResetScenario={handleResetScenario}
                 onCreateNewScenario={handleCreateNewScenario}
                 onRollbackSession={handleRollbackSession}
-                isReadOnly={isReadOnly}
+                isReadOnly={!canEditTime}
               />
             )}
           </Suspense>
         </ErrorBoundary>
       </main>
+
+      {showAdminAccessModal && canManageUsers && (
+        <Suspense fallback={null}>
+          <AdminAccessModal
+            isOpen={showAdminAccessModal}
+            onClose={() => setShowAdminAccessModal(false)}
+            currentUser={authUser}
+            headers={getMutationHeaders()}
+            onUsersChanged={refreshAuthStatus}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

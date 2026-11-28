@@ -9,9 +9,12 @@ import {
   syncNationPostureToRulingParty,
 } from "./server/engine.js";
 import { buildSimplifiedSeed } from "./server/simplifiedSeedConfig.js";
+import {
+  handleAuthRequest,
+  authorizeApiMutation,
+} from "./server/telegramAuthEngine.js";
 
 const CHUNK_SIZE = 350000;
-const DEFAULT_MASTER_PASSWORD = "imperium-2026";
 
 const memorySessions = new Map();
 const memoryAuth = new Map();
@@ -105,12 +108,6 @@ async function setD1AuthValue(db, key, value) {
       .run()
       .catch(() => {});
   }
-}
-
-function maskChatId(chatId) {
-  const s = String(chatId || "");
-  if (s.length <= 4) return s;
-  return `***${s.slice(-4)}`;
 }
 
 function extractLedgerSnapshot(state) {
@@ -374,16 +371,6 @@ async function getActivityLog(db, sessionId, limit = 50) {
   return rows.results || [];
 }
 
-async function isValidDirectorToken(db, token, env) {
-  if (!token) return false;
-  if (env?.DIRECTOR_SECRET_KEY && token === env.DIRECTOR_SECRET_KEY) return true;
-  if (!db && typeof token === "string" && token.startsWith("dir_sess_") && token.length >= 20) {
-    return true;
-  }
-  const activeSessions = await getD1AuthValue(db, "sessions", {});
-  return Boolean(activeSessions[token]);
-}
-
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -397,223 +384,75 @@ function jsonResponse(data, status = 200) {
   });
 }
 
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    if (request.method === "OPTIONS") {
-      return jsonResponse({ ok: true });
+export async function handleWorkerRequest(request, env, fetchImpl = fetch) {
+  const url = new URL(request.url);
+  if (request.method === "OPTIONS") {
+    return jsonResponse({ ok: true });
+  }
+
+  if (!url.pathname.startsWith("/api/")) {
+    const assetRes = await env.ASSETS.fetch(request);
+    if (assetRes.status === 404 && !url.pathname.includes(".")) {
+      const indexUrl = new URL("/index.html", request.url);
+      return env.ASSETS.fetch(new Request(indexUrl));
     }
+    return assetRes;
+  }
 
-    if (!url.pathname.startsWith("/api/")) {
-      const assetRes = await env.ASSETS.fetch(request);
-      if (assetRes.status === 404 && !url.pathname.includes(".")) {
-        const indexUrl = new URL("/index.html", request.url);
-        return env.ASSETS.fetch(new Request(indexUrl));
-      }
-      return assetRes;
+  const db = env.DB;
+  const parts = url.pathname.split("/").filter(Boolean);
+  const authStore = {
+    getVal: (key, fallback = null) => getD1AuthValue(db, key, fallback),
+    setVal: (key, val) => setD1AuthValue(db, key, val),
+    env: env || {},
+  };
+
+  if (parts[1] === "auth") {
+    const body = ["POST", "PATCH", "PUT"].includes(request.method)
+      ? await request.json().catch(() => ({}))
+      : {};
+    const out = await handleAuthRequest(
+      authStore,
+      {
+        method: request.method,
+        subRoute: parts[2],
+        extraPart: parts[3] ? decodeURIComponent(parts[3]) : null,
+        headers: request.headers,
+        url,
+        body,
+      },
+      fetchImpl
+    );
+    return jsonResponse(out.data, out.status);
+  }
+
+  let authUser = null;
+  let authActorName = "Director";
+  if (["POST", "PATCH", "DELETE", "PUT"].includes(request.method) && parts[1] !== "auth") {
+    const isNationPatch =
+      request.method === "PATCH" && parts[1] === "sessions" && parts[3] === "nations" && parts[4] && !parts[5];
+    const clonedBody = isNationPatch ? await request.clone().json().catch(() => null) : null;
+    const authCheck = await authorizeApiMutation(
+      authStore,
+      {
+        method: request.method,
+        pathname: url.pathname,
+        headers: request.headers,
+        url,
+        body: clonedBody,
+      },
+      fetchImpl
+    );
+    if (!authCheck.ok) {
+      return jsonResponse({ error: authCheck.error }, authCheck.status || 403);
     }
-
-    const db = env.DB;
-    const parts = url.pathname.split("/").filter(Boolean);
-
-    if (parts[1] === "auth") {
-      const subRoute = parts[2];
-      if (subRoute === "status" && request.method === "GET") {
-        const cfg = await getD1AuthValue(db, "config", {});
-        const providedToken =
-          request.headers.get("x-director-key") || url.searchParams.get("token");
-        const activeSessions = await getD1AuthValue(db, "sessions", {});
-        const sessionInfo = providedToken ? activeSessions[providedToken] : null;
-        return jsonResponse({
-          telegramConfigured: Boolean(cfg.botToken && cfg.chatId),
-          maskedChatId: cfg.chatId ? maskChatId(cfg.chatId) : null,
-          authenticated: Boolean(sessionInfo),
-          username: sessionInfo?.username || null,
-        });
-      }
-
-      if (subRoute === "login" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const { username = "Director", password, directLogin, botToken, chatId } = body;
-        const cfg = await getD1AuthValue(db, "config", { masterPassword: DEFAULT_MASTER_PASSWORD });
-        const expectedPassword = env?.DIRECTOR_MASTER_PASSWORD || cfg.masterPassword || DEFAULT_MASTER_PASSWORD;
-
-        if (!password || (password !== expectedPassword && password !== env?.DIRECTOR_SECRET_KEY)) {
-          return jsonResponse({ error: "Invalid Director Master Password." }, 401);
-        }
-
-        if (botToken && chatId) {
-          const alreadyPaired = Boolean(cfg.botToken && cfg.chatId);
-          const providedToken = request.headers.get("x-director-key");
-          if (alreadyPaired && !(await isValidDirectorToken(db, providedToken, env))) {
-            return jsonResponse(
-              { error: "Telegram 2FA pairing is locked. Unlock with an active 2FA session to change it." },
-              403
-            );
-          }
-          cfg.botToken = String(botToken).trim();
-          cfg.chatId = String(chatId).trim();
-          await setD1AuthValue(db, "config", cfg);
-        }
-
-        const activeBotToken = cfg.botToken || env?.TELEGRAM_BOT_TOKEN;
-        const activeChatId = cfg.chatId || env?.TELEGRAM_CHAT_ID;
-
-        // If directLogin is requested OR Telegram is not yet configured, authenticate directly with Master Password!
-        if (directLogin || !activeBotToken || !activeChatId) {
-          const sessionToken = `dir_sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
-          const activeSessions = await getD1AuthValue(db, "sessions", {});
-          activeSessions[sessionToken] = {
-            username: username.trim() || "Director",
-            createdAt: new Date().toISOString(),
-          };
-          await setD1AuthValue(db, "sessions", activeSessions);
-          return jsonResponse({
-            ok: true,
-            sessionToken,
-            username: activeSessions[sessionToken].username,
-            directLogin: true,
-            message: "Authenticated successfully with Director Master Password!",
-          });
-        }
-
-        // If Telegram IS configured, dispatch 6-digit OTP code to Telegram!
-        const code = String(Math.floor(100000 + Math.random() * 900000));
-        const expiresAt = Date.now() + 5 * 60 * 1000;
-        await setD1AuthValue(db, "pending_otp", {
-          code,
-          username: username.trim() || "Director",
-          expiresAt,
-        });
-
-        const text =
-          `🏛 *IMPERIUM US SIMULATOR — 2FA LOGIN*\n\n` +
-          `👤 *Director:* \`${username.trim() || "Director"}\`\n` +
-          `🔐 *Your 6-Digit 2FA Code:* \`${code}\`\n\n` +
-          `_Expires in 5 minutes. Enter this code in the Private Director Portal to unlock edit access._`;
-
-        try {
-          const tgRes = await fetch(`https://api.telegram.org/bot${activeBotToken}/sendMessage`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              chat_id: activeChatId,
-              text,
-              parse_mode: "Markdown",
-            }),
-          });
-          const tgData = await tgRes.json();
-          if (!tgData.ok) {
-            return jsonResponse(
-              { error: `Telegram rejected message: ${tgData.description || "Check your Bot Token and Chat ID"}` },
-              400
-            );
-          }
-        } catch (err) {
-          return jsonResponse({ error: `Failed to reach Telegram API: ${err.message}` }, 500);
-        }
-
-        return jsonResponse({
-          ok: true,
-          maskedChatId: maskChatId(activeChatId),
-          message: `6-digit 2FA verification code sent to Telegram (${maskChatId(activeChatId)})!`,
-        });
-      }
-
-      if (subRoute === "verify-2fa" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const { username = "Director", otpCode } = body;
-        const pending = await getD1AuthValue(db, "pending_otp", null);
-
-        if (!pending || !pending.code) {
-          return jsonResponse({ error: "No pending 2FA code found. Please request a new code." }, 400);
-        }
-        if (Date.now() > pending.expiresAt) {
-          return jsonResponse({ error: "2FA code has expired. Please request a new code." }, 400);
-        }
-        if (String(otpCode || "").trim() !== String(pending.code)) {
-          return jsonResponse({ error: "Invalid 6-digit 2FA verification code." }, 401);
-        }
-
-        const sessionToken = `dir_sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
-        const activeSessions = await getD1AuthValue(db, "sessions", {});
-        activeSessions[sessionToken] = {
-          username: username.trim() || pending.username || "Director",
-          createdAt: new Date().toISOString(),
-        };
-        await setD1AuthValue(db, "sessions", activeSessions);
-        await setD1AuthValue(db, "pending_otp", null);
-
-        return jsonResponse({
-          ok: true,
-          sessionToken,
-          username: activeSessions[sessionToken].username,
-        });
-      }
-
-      if (subRoute === "telegram-detect" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const { botToken } = body;
-        if (!botToken || !String(botToken).trim()) {
-          return jsonResponse({ error: "Bot token is required." }, 400);
-        }
-        try {
-          const tgRes = await fetch(`https://api.telegram.org/bot${String(botToken).trim()}/getUpdates`);
-          const tgData = await tgRes.json();
-          if (!tgData.ok) {
-            return jsonResponse({ error: tgData.description || "Invalid Bot Token" }, 400);
-          }
-          const updates = tgData.result || [];
-          for (let i = updates.length - 1; i >= 0; i--) {
-            const msg = updates[i].message || updates[i].channel_post;
-            if (msg && msg.chat && msg.chat.id) {
-              return jsonResponse({
-                ok: true,
-                chatId: msg.chat.id,
-                username: msg.chat.username ? `@${msg.chat.username}` : msg.chat.first_name || "Director",
-                chatTitle:
-                  msg.chat.title ||
-                  [msg.chat.first_name, msg.chat.last_name].filter(Boolean).join(" ") ||
-                  msg.chat.username ||
-                  "Telegram Chat",
-              });
-            }
-          }
-          return jsonResponse(
-            { error: "No messages found yet! Open your bot in Telegram, send '/start', and click Auto-Detect again." },
-            404
-          );
-        } catch (err) {
-          return jsonResponse({ error: `Telegram API connection error: ${err.message}` }, 500);
-        }
-      }
-
-      if (subRoute === "logout" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const providedToken =
-          request.headers.get("x-director-key") || body?.sessionToken;
-        if (providedToken) {
-          const activeSessions = await getD1AuthValue(db, "sessions", {});
-          delete activeSessions[providedToken];
-          await setD1AuthValue(db, "sessions", activeSessions);
-        }
-        return jsonResponse({ ok: true });
-      }
+    authUser = authCheck.user;
+    if (authUser) {
+      authActorName = authUser.username
+        ? `@${authUser.username}`
+        : authUser.displayName || "Authenticated User";
     }
-
-    if (["POST", "PATCH", "DELETE", "PUT"].includes(request.method) && parts[1] !== "auth") {
-      const providedKey =
-        request.headers.get("x-director-key") || url.searchParams.get("access");
-      if (!(await isValidDirectorToken(db, providedKey, env))) {
-        return jsonResponse(
-          {
-            error:
-              "Read-Only Public Spectator Mode: Editing requires authentication via the Private Director Portal.",
-          },
-          403
-        );
-      }
-    }
+  }
 
     if (parts[1] === "sessions") {
       if (parts.length === 2 && request.method === "GET") {
@@ -655,7 +494,7 @@ export default {
           await db.prepare("DELETE FROM ledger_history WHERE session_id = ?").bind(sessionId).run();
         }
         await recordLedgerSnapshot(db, sessionId, sess.state);
-        await logActivity(db, sessionId, "Director", "Reset Scenario", "Reset to initial US baseline");
+        await logActivity(db, sessionId, authActorName, "Reset Scenario", "Reset to initial US baseline");
         return jsonResponse({
           session: sess,
           ledgerHistory: await getLedgerHistory(db, sessionId, sess.state),
@@ -875,14 +714,14 @@ export default {
             lastUserMutationAt = Date.now();
             const partyObj = upsertPoliticalPartyInState(sess.state, body, targetPartyName);
             await saveStateToD1(db, sess);
-            await logActivity(db, sessionId, body.actor || "Director", `Configured Party: ${partyObj.name}`, "");
+            await logActivity(db, sessionId, authActorName, `Configured Party: ${partyObj.name}`, "");
             return jsonResponse({ session: sess, party: partyObj, activityLog: await getActivityLog(db, sessionId, 60) });
           }
           if (request.method === "DELETE" && targetPartyName) {
             lastUserMutationAt = Date.now();
             deletePoliticalPartyInState(sess.state, targetPartyName);
             await saveStateToD1(db, sess);
-            await logActivity(db, sessionId, "Director", `Dissolved Party: ${targetPartyName}`, "");
+            await logActivity(db, sessionId, authActorName, `Dissolved Party: ${targetPartyName}`, "");
             return jsonResponse({ session: sess, activityLog: await getActivityLog(db, sessionId, 60) });
           }
         } catch (err) {
@@ -902,7 +741,6 @@ export default {
             resetCycleFromToday = false,
             scheduleOnly = false,
             schedule,
-            actor,
           } = body;
 
           if (schedule) {
@@ -927,7 +765,7 @@ export default {
             await logActivity(
               db,
               sessionId,
-              actor || "Director",
+              authActorName,
               "Updated Election Schedule",
               `Next: ${sess.state.electionSchedule?.nextElectionDate} (${sess.state.electionSchedule?.cycleYears}y)`
             );
@@ -951,7 +789,7 @@ export default {
           await logActivity(
             db,
             sessionId,
-            actor || "Director",
+            authActorName,
             `${electionType}: ${summaryLabel}`,
             inaugurateWinner && !isMidterm
               ? `Inaugurated ${record.winner} (fatigue reset on party change)`
@@ -969,6 +807,11 @@ export default {
       }
     }
 
-    return jsonResponse({ error: "Not found" }, 404);
+  return jsonResponse({ error: "Not found" }, 404);
+}
+
+export default {
+  async fetch(request, env) {
+    return handleWorkerRequest(request, env);
   },
 };

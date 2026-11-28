@@ -806,6 +806,8 @@ export default function PoliticalPartiesAndElectionsView({
   state,
   role = "director",
   isReadOnly = false,
+  canEditParties: canEditPartiesProp,
+  canEditElections: canEditElectionsProp,
   initialSubView = "elections",
   initialSelectedState = null,
   onUpsertParty,
@@ -814,7 +816,10 @@ export default function PoliticalPartiesAndElectionsView({
   onSetRulingParty,
   onReturnToMap,
 }) {
-  const canEdit = role === "director" && !isReadOnly;
+  const canEdit =
+    canEditPartiesProp !== undefined ? Boolean(canEditPartiesProp) : role === "director" && !isReadOnly;
+  const canEditElections =
+    canEditElectionsProp !== undefined ? Boolean(canEditElectionsProp) : role === "director" && !isReadOnly;
   const parties = useMemo(
     () =>
       Array.isArray(state?.politicalParties) && state.politicalParties.length > 0
@@ -1110,7 +1115,7 @@ export default function PoliticalPartiesAndElectionsView({
   };
 
   const handleTriggerElection = async (inaugurateWinner, electionType = "Snap Election") => {
-    if (!canEdit || !onRunElection) return;
+    if (!canEditElections || !onRunElection) return;
     setBusyAction(true);
     try {
       await onRunElection({
@@ -1125,7 +1130,7 @@ export default function PoliticalPartiesAndElectionsView({
 
   const handleSaveSchedule = async (e) => {
     e.preventDefault();
-    if (!canEdit || !onRunElection) return;
+    if (!canEditElections || !onRunElection) return;
     setBusyAction(true);
     try {
       await onRunElection({
@@ -2514,7 +2519,7 @@ export default function PoliticalPartiesAndElectionsView({
                 </div>
                 <input
                   type="checkbox"
-                  disabled={!canEdit}
+                  disabled={!canEditElections}
                   checked={scheduleDraft.enabled}
                   onChange={(e) =>
                     setScheduleDraft({ ...scheduleDraft, enabled: e.target.checked })
@@ -2530,7 +2535,7 @@ export default function PoliticalPartiesAndElectionsView({
                   </label>
                   <input
                     type="date"
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     value={scheduleDraft.nextElectionDate}
                     onChange={(e) =>
                       setScheduleDraft({
@@ -2546,7 +2551,7 @@ export default function PoliticalPartiesAndElectionsView({
                     Election Cycle Interval (Years)
                   </label>
                   <select
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     value={scheduleDraft.cycleYears}
                     onChange={(e) =>
                       setScheduleDraft({
@@ -2575,7 +2580,7 @@ export default function PoliticalPartiesAndElectionsView({
                     type="number"
                     min={1}
                     max={3000}
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     value={schedY || 2028}
                     onChange={(e) => updateScheduleYmdPart("y", Number(e.target.value))}
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
@@ -2589,7 +2594,7 @@ export default function PoliticalPartiesAndElectionsView({
                     type="number"
                     min={1}
                     max={12}
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     value={schedM || 11}
                     onChange={(e) => updateScheduleYmdPart("m", Number(e.target.value))}
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
@@ -2603,7 +2608,7 @@ export default function PoliticalPartiesAndElectionsView({
                     type="number"
                     min={1}
                     max={31}
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     value={schedD || 7}
                     onChange={(e) => updateScheduleYmdPart("d", Number(e.target.value))}
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
@@ -2614,7 +2619,7 @@ export default function PoliticalPartiesAndElectionsView({
               <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
-                  disabled={!canEdit}
+                  disabled={!canEditElections}
                   checked={scheduleDraft.autoInaugurate}
                   onChange={(e) =>
                     setScheduleDraft({
@@ -2635,7 +2640,7 @@ export default function PoliticalPartiesAndElectionsView({
                   </span>
                   <input
                     type="checkbox"
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     checked={Boolean(scheduleDraft.midtermEnabled)}
                     onChange={(e) =>
                       setScheduleDraft({
@@ -2650,7 +2655,7 @@ export default function PoliticalPartiesAndElectionsView({
                   <span className="text-slate-400">Next Midterm Election Date:</span>
                   <input
                     type="date"
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     value={scheduleDraft.nextMidtermDate || "2026-11-03"}
                     onChange={(e) =>
                       setScheduleDraft({
@@ -2663,7 +2668,7 @@ export default function PoliticalPartiesAndElectionsView({
                 </div>
               </div>
 
-              {canEdit && (
+              {canEditElections && (
                 <button
                   type="submit"
                   disabled={busyAction}
@@ -2722,7 +2727,7 @@ export default function PoliticalPartiesAndElectionsView({
                 <label className="flex items-center gap-2 text-xs text-slate-300 pt-1 cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={!canEdit}
+                    disabled={!canEditElections}
                     checked={resetCycleFromToday}
                     onChange={(e) => setResetCycleFromToday(e.target.checked)}
                     className="accent-rose-500"
@@ -2731,7 +2736,7 @@ export default function PoliticalPartiesAndElectionsView({
                 </label>
               </div>
 
-              {canEdit ? (
+              {canEditElections ? (
                 <div className="space-y-2 pt-2">
                   <button
                     type="button"
@@ -2762,7 +2767,7 @@ export default function PoliticalPartiesAndElectionsView({
                 </div>
               ) : (
                 <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-                  Spectator View — only the Simulation Director can schedule or call elections.
+                  View-Only — requires Elections &amp; Congress permission via Telegram 2FA to schedule or call elections.
                 </div>
               )}
             </div>
