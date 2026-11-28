@@ -27,6 +27,9 @@ import {
   deletePoliticalPartyInState,
   executeSimulatedElectionInState,
   syncNationPostureToRulingParty,
+  updateNewspaperInState,
+  upsertCustomMapInState,
+  deleteCustomMapInState,
 } from "./engine.js";
 import {
   handleAuthRequest,
@@ -754,6 +757,80 @@ app.patch("/api/sessions/:id/companion", (req, res) => {
 
   persistAndBroadcast(id, actor, desc, "");
   res.json({ session: sess, activityLog: getActivityLog(id, 60) });
+});
+
+app.patch("/api/sessions/:id/newspaper", (req, res) => {
+  const { id } = req.params;
+  const sess = getCachedSession(id);
+  if (!sess) return res.status(404).json({ error: "Session not found" });
+
+  try {
+    const { actor, ...payload } = req.body || {};
+    const newspaper = updateNewspaperInState(sess.state, payload, actor || "Editor");
+    const desc =
+      payload.action === "reset_to_auto"
+        ? "Reverted Front-Page Lead to Auto-Wire"
+        : `Published Front-Page Gazette (${newspaper.mode === "custom" ? "Custom Headline" : "Figures / Masthead"})`;
+    persistAndBroadcast(id, actor, desc, newspaper.leadHeadline || "");
+    res.json({
+      session: sess,
+      newspaper,
+      newspaperDispatch: sess.state.newspaperDispatch,
+      activityLog: getActivityLog(id, 60),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post("/api/sessions/:id/maps", (req, res) => {
+  const { id } = req.params;
+  const sess = getCachedSession(id);
+  if (!sess) return res.status(404).json({ error: "Session not found" });
+
+  try {
+    const { actor, ...payload } = req.body || {};
+    const savedMap = upsertCustomMapInState(sess.state, payload, null, actor || "Cartographer");
+    persistAndBroadcast(id, actor, `Created Atlas Map: ${savedMap.title}`, `Mode: ${savedMap.dataMode}`);
+    res.json({ session: sess, map: savedMap, activityLog: getActivityLog(id, 60) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch("/api/sessions/:id/maps/:mapId", (req, res) => {
+  const { id, mapId } = req.params;
+  const sess = getCachedSession(id);
+  if (!sess) return res.status(404).json({ error: "Session not found" });
+
+  try {
+    const { actor, ...payload } = req.body || {};
+    const savedMap = upsertCustomMapInState(
+      sess.state,
+      payload,
+      decodeURIComponent(mapId),
+      actor || "Cartographer"
+    );
+    persistAndBroadcast(id, actor, `Updated Atlas Map: ${savedMap.title}`, `Mode: ${savedMap.dataMode}`);
+    res.json({ session: sess, map: savedMap, activityLog: getActivityLog(id, 60) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete("/api/sessions/:id/maps/:mapId", (req, res) => {
+  const { id, mapId } = req.params;
+  const sess = getCachedSession(id);
+  if (!sess) return res.status(404).json({ error: "Session not found" });
+
+  try {
+    const decoded = decodeURIComponent(mapId);
+    deleteCustomMapInState(sess.state, decoded);
+    persistAndBroadcast(id, req.body?.actor, `Deleted Custom Map: ${decoded}`, "");
+    res.json({ session: sess, activityLog: getActivityLog(id, 60) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 async function startServer() {

@@ -45,7 +45,7 @@ import {
   cloneDefaultSocialPolicies,
   computeTaxRatesFromPosture,
 } from "../../server/simplifiedSeedConfig";
-import CountryAdm1Map from "./CountryAdm1Map";
+import UnifiedUsAtlas from "./UnifiedUsAtlas";
 
 const DEFAULT_PARTY_NAMES = DEFAULT_POLITICAL_PARTIES.map((p) => p.name);
 const FUNDING_TIER_ORDER = ["underfunded", "standard", "priority", "landmark"];
@@ -191,6 +191,10 @@ const InteractiveWorldMap = ({
   onOpenElectionsForecast,
   onInspectStatePolitics,
   canConfigure,
+  canManageMaps = false,
+  initialMapId = "electoral_cnn",
+  onSaveCustomMap,
+  onDeleteCustomMap,
   isReadOnly = false,
 }) => {
   const nations = nationsProp || state?.nations || [];
@@ -707,17 +711,17 @@ const InteractiveWorldMap = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Interactive US Map, State Dossier, and 50 States Registry */}
         <div className="lg:col-span-7 space-y-5">
-          {/* Interactive US ADM1 Choropleth Map */}
+          {/* Unified Vector U.S. Atlas & Map Creator Interface */}
           <div className="bg-slate-900/75 border border-slate-800 rounded-2xl p-4 shadow-xl">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2">
                 <Compass className="w-5 h-5 text-blue-400" />
                 <div>
                   <h2 className="text-sm font-bold text-white tracking-wide">
-                    United States Interactive Choropleth Map (50 States & Endowments)
+                    Unified U.S. Atlas &amp; Map Creator (50 States, D.C. &amp; Counties)
                   </h2>
                   <p className="text-[11px] text-slate-400">
-                    Click any state on the map or table below to inspect its regional GDP, workforce, natural resources, and services endowments.
+                    Switch across Pre-Loaded Maps (CNN Electoral, GDP, Resources, Services, Federalism, Approval) or build custom vector layers.
                   </p>
                 </div>
               </div>
@@ -728,11 +732,16 @@ const InteractiveWorldMap = ({
               )}
             </div>
 
-            <CountryAdm1Map
-              selectedSubdivision={selectedStateName}
-              onSelectSubdivision={(name) => {
+            <UnifiedUsAtlas
+              state={state}
+              selectedStateName={selectedStateName}
+              onSelectState={(name) => {
                 if (name) setSelectedStateName(name);
               }}
+              initialMapId={initialMapId}
+              canManageMaps={canManageMaps}
+              onSaveCustomMap={onSaveCustomMap}
+              onDeleteCustomMap={onDeleteCustomMap}
             />
           </div>
 

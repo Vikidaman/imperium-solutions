@@ -38,6 +38,26 @@ export {
   STATE_FIPS_BY_NAME,
 };
 
+export const DEFAULT_NEWSPAPER_CONFIG = {
+  mastheadTitle: "The Imperium Federal Chronicle",
+  tagline: "National Macroeconomic, Legislative & Electoral Gazette of the United States",
+  mode: "auto",
+  leadHeadline: "",
+  leadSubhead: "",
+  leadBody: "",
+  leadByline: "By the Washington Economic & Political Desk",
+  breakingTickerOverride: "",
+  updatedBy: null,
+  updatedAt: null,
+  governmentFigures: {
+    presidentName: "Incumbent Administration",
+    houseSpeakerName: "Speaker of the House",
+    senateLeaderName: "Senate Majority Leader",
+    fedChairName: "Federal Reserve Chair",
+    treasurySecretaryName: "Secretary of the Treasury",
+  },
+};
+
 const TECH_ERA_TO_TOOL_INPUT = [
   { eraName: "Wooden Tools", goodName: "Wood & Timber" },
   { eraName: "Stone Tools", goodName: "Stone & Minerals" },
@@ -2037,6 +2057,36 @@ export function ensureUsaState(state) {
       state.territoryMap[stateName] = "usa";
     }
   }
+
+  const prevNews = state.newspaper && typeof state.newspaper === "object" ? state.newspaper : {};
+  const prevFigs =
+    prevNews.governmentFigures && typeof prevNews.governmentFigures === "object"
+      ? prevNews.governmentFigures
+      : {};
+  state.newspaper = {
+    mastheadTitle: prevNews.mastheadTitle || DEFAULT_NEWSPAPER_CONFIG.mastheadTitle,
+    tagline: prevNews.tagline || DEFAULT_NEWSPAPER_CONFIG.tagline,
+    mode: prevNews.mode === "custom" ? "custom" : "auto",
+    leadHeadline: prevNews.leadHeadline || "",
+    leadSubhead: prevNews.leadSubhead || "",
+    leadBody: prevNews.leadBody || "",
+    leadByline: prevNews.leadByline || DEFAULT_NEWSPAPER_CONFIG.leadByline,
+    breakingTickerOverride: prevNews.breakingTickerOverride || "",
+    updatedBy: prevNews.updatedBy || null,
+    updatedAt: prevNews.updatedAt || null,
+    governmentFigures: {
+      presidentName: prevFigs.presidentName || DEFAULT_NEWSPAPER_CONFIG.governmentFigures.presidentName,
+      houseSpeakerName: prevFigs.houseSpeakerName || DEFAULT_NEWSPAPER_CONFIG.governmentFigures.houseSpeakerName,
+      senateLeaderName: prevFigs.senateLeaderName || DEFAULT_NEWSPAPER_CONFIG.governmentFigures.senateLeaderName,
+      fedChairName: prevFigs.fedChairName || DEFAULT_NEWSPAPER_CONFIG.governmentFigures.fedChairName,
+      treasurySecretaryName:
+        prevFigs.treasurySecretaryName || DEFAULT_NEWSPAPER_CONFIG.governmentFigures.treasurySecretaryName,
+    },
+  };
+
+  if (!Array.isArray(state.customMaps)) {
+    state.customMaps = [];
+  }
 }
 
 /**
@@ -3104,6 +3154,7 @@ export function evaluateSimulation(state) {
   if (state.nations?.[0]?.computed) {
     state.nations[0].computed.federalismSummary = state.electionForecast.federalismSummary;
   }
+  state.newspaperDispatch = buildNewspaperDispatch(state);
   return state;
 }
 
@@ -3166,6 +3217,19 @@ export function runBudgetAndDividendUpdater(state) {
     const currEqDrift = Number(nation.equalityDrift) || 0;
     const currRacial = normalizeRateMetric(nation.racialEqualityIndex ?? c.racialEqualityIndex, 0.68);
     const currCrimeCtrl = normalizeRateMetric(nation.crimeControlIndex ?? c.crimeControlIndex, 0.74);
+
+    nation.prevQuarterGovernance = {
+      quarter: Number(state.timeManager?.quarterNumber || 1),
+      literacyRate: currLit,
+      infrastructureEfficiency: currInfra,
+      urbanisationIndex: currUrb,
+      consumerSentiment: currSent,
+      kFactorScaler: currKFactor,
+      incomeEqualityIndex: Number(c.incomeEqualityIndex ?? 0.615),
+      racialEqualityIndex: currRacial,
+      crimeControlIndex: currCrimeCtrl,
+      corruptionIndex: Number(c.corruptionIndex ?? c.socialPolicyEval?.corruptionIndex ?? 20),
+    };
 
     nation.literacyRate = Number(Math.min(0.999, Math.max(0.40, currLit + prog.literacyDelta)).toFixed(4));
     nation.infrastructureEfficiency = Number(
@@ -3685,4 +3749,650 @@ export function executeSimulatedElectionInState(
 
   evaluateSimulation(state);
   return { record, electionForecast: state.electionForecast };
+}
+
+const GOOD_GOV_NEWSPAPER_SPECS = [
+  {
+    key: "literacy",
+    stateKey: "literacyRate",
+    compKey: "literacyRate",
+    deltaKey: "literacyDelta",
+    title: "Workforce Literacy",
+    unit: "%",
+    scale: 100,
+    decimals: 1,
+    baselineFallback: 0.92,
+    surge1Q: 0.0075,
+    surgeQ1: 0.025,
+    drop1Q: -0.012,
+    dropQ1: -0.025,
+    surgeHeadline: "STEM & Literacy Renaissance Sweeps U.S. Workforce",
+    dropHeadline: "Workforce Literacy Slides Amid Education Funding Squeeze",
+    watchHeadline: "Workforce Literacy Holds Steady Across Primary Districts",
+  },
+  {
+    key: "infrastructure",
+    stateKey: "infrastructureEfficiency",
+    compKey: "infrastructureEfficiency",
+    deltaKey: "infrastructureDelta",
+    title: "Infrastructure & Grid",
+    unit: "%",
+    scale: 100,
+    decimals: 1,
+    baselineFallback: 0.82,
+    surge1Q: 0.008,
+    surgeQ1: 0.025,
+    drop1Q: -0.015,
+    dropQ1: -0.025,
+    surgeHeadline: "National Logistics Corridors & Power Grid Hit Peak Reliability",
+    dropHeadline: "Freight Bottlenecks & Grid Decay Threaten Domestic Commerce",
+    watchHeadline: "Interstate Freight & Power Grid Maintain Standard Flow",
+  },
+  {
+    key: "urbanisation",
+    stateKey: "urbanisationIndex",
+    compKey: "urbanisationIndex",
+    deltaKey: "urbanisationDelta",
+    title: "Urbanisation & Transit",
+    unit: "%",
+    scale: 100,
+    decimals: 1,
+    baselineFallback: 0.83,
+    surge1Q: 0.0035,
+    surgeQ1: 0.012,
+    drop1Q: -0.006,
+    dropQ1: -0.015,
+    surgeHeadline: "Metro Transit Clusters Expand Industrial & Services Density",
+    dropHeadline: "Metro Shrinkage Signals Mounting Urban Hollowing & Flight",
+    watchHeadline: "Metropolitan Corridors Balance Density and Transit Upkeep",
+  },
+  {
+    key: "sentiment",
+    stateKey: "consumerSentiment",
+    compKey: "consumerConfidence",
+    deltaKey: "sentimentDelta",
+    title: "Consumer Sentiment",
+    unit: " idx",
+    scale: 1,
+    decimals: 1,
+    baselineFallback: 65,
+    surge1Q: 2.0,
+    surgeQ1: 6.0,
+    drop1Q: -3.5,
+    dropQ1: -7.0,
+    surgeHeadline: "Household Confidence Surges on Rising Purchasing Power",
+    dropHeadline: "Consumer Sentiment Plunges as Inflation & Friction Bite",
+    watchHeadline: "Household Spending Outlook Remains Measured Entering Quarter",
+  },
+  {
+    key: "productivity",
+    stateKey: "kFactorScaler",
+    compKey: null,
+    deltaKey: "tfpDelta",
+    title: "Productivity (K-Factor)",
+    unit: " pts",
+    scale: 1,
+    decimals: 0,
+    baselineFallback: 1500,
+    surge1Q: 45,
+    surgeQ1: 120,
+    drop1Q: -40,
+    dropQ1: -100,
+    surgeHeadline: "AI & R&D Boom Lifts Total Factor Productivity Across Supply Chains",
+    dropHeadline: "Innovation Stall Drags Industrial Output Per Worker Lower",
+    watchHeadline: "Frontier Capital & R&D Productivity Track Trend Growth",
+  },
+  {
+    key: "equality",
+    stateKey: "incomeEqualityIndex",
+    compKey: "incomeEqualityIndex",
+    deltaKey: "equalityDelta",
+    title: "Income Equality",
+    unit: "%",
+    scale: 100,
+    decimals: 1,
+    baselineFallback: 0.615,
+    surge1Q: 0.009,
+    surgeQ1: 0.022,
+    drop1Q: -0.01,
+    dropQ1: -0.025,
+    surgeHeadline: "Wage Gains & Progressive Transfers Narrow Household Divide",
+    dropHeadline: "Inequality Widens Sharply Under Regressive Tax Burden",
+    watchHeadline: "Distributional Balance Anchors Broad Consumer Demand",
+  },
+  {
+    key: "racialEquality",
+    stateKey: "racialEqualityIndex",
+    compKey: "racialEqualityIndex",
+    deltaKey: "racialEqualityDelta",
+    title: "Racial Equality",
+    unit: "%",
+    scale: 100,
+    decimals: 1,
+    baselineFallback: 0.68,
+    surge1Q: 0.01,
+    surgeQ1: 0.025,
+    drop1Q: -0.015,
+    dropQ1: -0.03,
+    surgeHeadline: "Civil Rights Enforcement Drives Record Integration Gains",
+    dropHeadline: "Civil Rights Rollbacks Spark Sharp Equity Setback",
+    watchHeadline: "Demographic Inclusion & Hiring Parity Remain Stable",
+  },
+  {
+    key: "crimeControl",
+    stateKey: "crimeControlIndex",
+    compKey: "crimeControlIndex",
+    deltaKey: "crimeControlDelta",
+    title: "Crime Control & Safety",
+    unit: "%",
+    scale: 100,
+    decimals: 1,
+    baselineFallback: 0.74,
+    surge1Q: 0.01,
+    surgeQ1: 0.025,
+    drop1Q: -0.015,
+    dropQ1: -0.03,
+    surgeHeadline: "Crime Falls to Multi-Year Lows Under Public Safety Surge",
+    dropHeadline: "Organized Crime & Street Disorder Spike Nationwide",
+    watchHeadline: "Policing & Judicial Order Sustain Commercial Safety",
+  },
+];
+
+function fmtSigned(val, decimals = 1, suffix = "") {
+  const num = Number(val) || 0;
+  return `${num >= 0 ? "+" : ""}${num.toFixed(decimals)}${suffix}`;
+}
+
+function fmtUsdShort(val) {
+  const num = Number(val) || 0;
+  const abs = Math.abs(num);
+  if (abs >= 1e12) return `${num < 0 ? "-" : ""}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${num < 0 ? "-" : ""}$${(abs / 1e9).toFixed(1)}B`;
+  return `${num < 0 ? "-" : ""}$${Math.round(abs)}`;
+}
+
+/**
+ * Generates the complete live broadsheet dispatch (Masthead chronology, 5 key government figures,
+ * Admin-configurable or Auto-Wire Lead Story, Approval Poll summary, and Dynamic Good Governance Side-Headlines).
+ */
+export function buildNewspaperDispatch(state = {}) {
+  const usa = state.nations?.[0] || {};
+  const c = usa.computed || {};
+  const tm = state.timeManager || {};
+  const fc = state.electionForecast || {};
+  const news = state.newspaper || DEFAULT_NEWSPAPER_CONFIG;
+  const figs = {
+    ...DEFAULT_NEWSPAPER_CONFIG.governmentFigures,
+    ...(news.governmentFigures || {}),
+  };
+  const prog = c.policyProgression || {};
+  const social = c.socialPolicyEval || {};
+  const diag = c.governanceDiagnostics || { explanations: {}, maluses: {} };
+  const base = usa.startingBaseline || c.startingBaseline || {};
+  const prevQ = usa.prevQuarterGovernance || null;
+
+  const rulingParty = usa.rulingParty || c.partyPreferences?.name || "Democratic";
+  const partyObj = resolvePoliticalParty(state.politicalParties, rulingParty);
+  const fedPolicy = FEDERALISM_POLICY_CATALOG[partyObj.federalismPolicy || "moderate"] || FEDERALISM_POLICY_CATALOG.moderate;
+
+  const gdpGrowth = Number(c.annualRealGdpGrowth ?? c.forecast?.finalGrowth ?? 1.8);
+  const inflationPct = Number(c.inflationRate ?? 0.024) * 100;
+  const unempPct = Number(c.unemploymentRate ?? 0.045) * 100;
+  const sol = Number(c.sol ?? 38);
+  const debtRatio = Number(c.debtToGdpRatio ?? 125);
+  const fiscalBalPct = Number(c.fiscalBalancePctOfGdp ?? -0.025) * 100;
+  const fedRatePct = Number(usa.centralBankRate ?? 0.045) * 100;
+  const baseTaxPct = Number(c.baseTaxLevel ?? usa.baseTaxLevel ?? 0.24) * 100;
+  const corruptionIdx = Number(c.corruptionIndex ?? social.corruptionIndex ?? 20);
+  const bizBoostPct = Number(social.businessEstablishmentBoost ?? 0) * 100;
+
+  const house = fc.congress?.house || { standings: [], leaderParty: rulingParty, leaderColor: partyObj.color || "#3b82f6", majorityThreshold: 218 };
+  const senate = fc.congress?.senate || { standings: [], leaderParty: rulingParty, leaderColor: partyObj.color || "#3b82f6", majorityThreshold: 51 };
+  const houseLead = house.standings?.[0] || { name: house.leaderParty || rulingParty, seats: 218, color: house.leaderColor || "#3b82f6" };
+  const senateLead = senate.standings?.[0] || { name: senate.leaderParty || rulingParty, seats: 51, color: senate.leaderColor || "#3b82f6" };
+
+  // Evaluate 8 Good Governance indicators + Institutional Corruption for side-headlines
+  const governanceBoard = GOOD_GOV_NEWSPAPER_SPECS.map((spec) => {
+    const currentRaw = Number(
+      spec.compKey && c[spec.compKey] !== undefined
+        ? c[spec.compKey]
+        : usa[spec.stateKey] ?? spec.baselineFallback
+    );
+    const baselineRaw = Number(base[spec.stateKey] ?? spec.baselineFallback);
+    const prevRaw =
+      prevQ && prevQ[spec.stateKey] !== undefined ? Number(prevQ[spec.stateKey]) : null;
+    const progDelta = Number(prog[spec.deltaKey] || 0);
+    const realized1Q = prevRaw !== null ? currentRaw - prevRaw : progDelta;
+    // Use the stronger signal between realized quarter change and active quarterly trajectory so policy shifts reflect quickly
+    const effective1Q =
+      Math.abs(realized1Q) >= Math.abs(progDelta) ? realized1Q : progDelta;
+    const deltaSinceQ1 = currentRaw - baselineRaw;
+    const malus = diag.maluses?.[spec.key] || null;
+    const explanation = diag.explanations?.[spec.key] || "";
+
+    const isDrop = effective1Q <= spec.drop1Q || deltaSinceQ1 <= spec.dropQ1;
+    const isSurge = effective1Q >= spec.surge1Q || deltaSinceQ1 >= spec.surgeQ1;
+    const isMalus = !isDrop && Boolean(malus?.active);
+
+    let severity = "watch";
+    let severityLabel = "STEADY WATCH";
+    let headline = spec.watchHeadline;
+    let intensity =
+      Math.abs(effective1Q) / Math.max(1e-6, Math.abs(spec.surge1Q)) +
+      Math.abs(deltaSinceQ1) / Math.max(1e-6, Math.abs(spec.surgeQ1));
+
+    if (isDrop) {
+      severity = "crisis";
+      severityLabel = "CRISIS DROP";
+      headline = spec.dropHeadline;
+      intensity =
+        Math.max(
+          Math.abs(effective1Q) / Math.max(1e-6, Math.abs(spec.drop1Q)),
+          Math.abs(deltaSinceQ1) / Math.max(1e-6, Math.abs(spec.dropQ1))
+        ) + 2.0;
+    } else if (isMalus) {
+      severity = "malus";
+      severityLabel = "HIGH-GOV MALUS";
+      headline = `${malus.title} Emerges at Peak ${spec.title}`;
+      intensity = 1.65;
+    } else if (isSurge) {
+      severity = "surge";
+      severityLabel = "DRAMATIC SURGE";
+      headline = spec.surgeHeadline;
+      intensity =
+        Math.max(
+          effective1Q / Math.max(1e-6, spec.surge1Q),
+          deltaSinceQ1 / Math.max(1e-6, spec.surgeQ1)
+        ) + 1.0;
+    }
+
+    const displayVal = currentRaw * spec.scale;
+    const display1Q = effective1Q * spec.scale;
+    const displayQ1 = deltaSinceQ1 * spec.scale;
+
+    return {
+      key: spec.key,
+      title: spec.title,
+      severity,
+      severityLabel,
+      headline,
+      description: isMalus && malus?.detail ? `${malus.detail} ${explanation}` : explanation,
+      valueFormatted: `${displayVal.toFixed(spec.decimals)}${spec.unit}`,
+      delta1QFormatted: fmtSigned(display1Q, spec.decimals, `${spec.unit} / qtr`),
+      deltaSinceQ1Formatted: fmtSigned(displayQ1, spec.decimals, `${spec.unit} vs Q1`),
+      malusActive: Boolean(malus?.active),
+      malusLabel: malus?.penaltyLabel || "",
+      intensity: Number(intensity.toFixed(2)),
+    };
+  });
+
+  // Add Institutional Corruption indicator to Governance Board
+  const prevCorr = prevQ?.corruptionIndex !== undefined ? Number(prevQ.corruptionIndex) : corruptionIdx;
+  const corr1Q = corruptionIdx - prevCorr;
+  let corrSeverity = "watch";
+  let corrLabel = "STEADY WATCH";
+  let corrHeadline = "Anti-Corruption Watchdogs Monitor Procurement & Patronage";
+  let corrIntensity = Math.abs(corruptionIdx - 20) / 15;
+  if (corruptionIdx >= 35) {
+    corrSeverity = "crisis";
+    corrLabel = "CRISIS ALERT";
+    corrHeadline = "Fast-Track Patronage Fuels Graft & Institutional Trust Erosion";
+    corrIntensity = (corruptionIdx - 20) / 10 + 2.2;
+  } else if (corruptionIdx <= 10) {
+    corrSeverity = "surge";
+    corrLabel = "CLEAN SWEEP";
+    corrHeadline = "ICAC Integrity Drive Cuts Corruption Index to Historic Low";
+    corrIntensity = 1.9;
+  }
+  const corruptionEntry = {
+    key: "corruption",
+    title: "Institutional Corruption",
+    severity: corrSeverity,
+    severityLabel: corrLabel,
+    headline: corrHeadline,
+    description: `Corruption Index at ${corruptionIdx}/100 (${bizBoostPct >= 0 ? "+" : ""}${bizBoostPct.toFixed(1)}% business establishment speed vs. institutional trust & crime externalities).`,
+    valueFormatted: `${Math.round(corruptionIdx)}/100`,
+    delta1QFormatted: fmtSigned(corr1Q, 0, " pts / qtr"),
+    deltaSinceQ1Formatted: `${corruptionIdx >= 28 ? "Elevated Graft" : corruptionIdx <= 12 ? "High Integrity" : "Moderate Risk"}`,
+    malusActive: corruptionIdx >= 35,
+    malusLabel: corruptionIdx >= 35 ? "Institutional Trust Drag" : "",
+    intensity: Number(corrIntensity.toFixed(2)),
+  };
+  governanceBoard.push(corruptionEntry);
+
+  const severityPriority = { crisis: 3, malus: 2, surge: 1, watch: 0 };
+  const sideHeadlines = [...governanceBoard]
+    .sort((a, b) => severityPriority[b.severity] - severityPriority[a.severity] || b.intensity - a.intensity)
+    .slice(0, 4);
+
+  // Auto-Wire Lead Headline generator based on dominant live simulation event
+  const latestElec = usa.electionHistory?.[0];
+  const recentElecMatch =
+    latestElec && Number(latestElec.quarter) === Number(tm.quarterNumber || 1);
+  const fatiguePct = Number(fc.governmentFatigue ?? usa.governmentFatigue ?? 0);
+  const approvePct = Number(fc.approvalBreakdown?.approvePct ?? fc.incumbentApproval ?? 50);
+
+  let autoHeadline = `${rulingParty} Administration Navigates ${gdpGrowth >= 2.2 ? "Broad Expansion" : "Measured Growth"} Amid Tight Fiscal Choices`;
+  let autoSubhead = `Real GDP projects ${fmtSigned(gdpGrowth, 2, "%")} 1-Yr growth with ${unempPct.toFixed(1)}% unemployment, ${inflationPct.toFixed(2)}% CPI, and ${approvePct.toFixed(1)}% Presidential approval.`;
+  if (recentElecMatch && latestElec.electionType !== "Midterm Congressional Election") {
+    autoHeadline = `${latestElec.winner} Wins ${latestElec.winnerEv} Electoral Votes in ${latestElec.electionType}`;
+    autoSubhead = `${latestElec.winner} captures ${latestElec.winnerPollPct}% of national vote as Congress convenes under ${house.legislativeControlLabel || "divided control"}.`;
+  } else if (recentElecMatch && latestElec.electionType === "Midterm Congressional Election") {
+    autoHeadline = `${houseLead.name} Claims ${houseLead.seats}-Seat House Command in Midterm Election`;
+    autoSubhead = `${fc.congress?.legislativeControlLabel || "Congress realigns"} while voter fatigue stands at ${fatiguePct.toFixed(1)}%.`;
+  } else if (gdpGrowth < 0) {
+    autoHeadline = `Recession Watch: U.S. Output Contracts (${gdpGrowth.toFixed(2)}%) as Tightening & Policy Drag Bite`;
+    autoSubhead = `Treasury deficit runs at ${Math.abs(fiscalBalPct).toFixed(1)}% of quarterly GDP while incumbent approval dips to ${approvePct.toFixed(1)}%.`;
+  } else if (inflationPct >= 4.5) {
+    autoHeadline = `Inflation Surges to ${inflationPct.toFixed(2)}% CPI, Testing Federal Reserve's ${fedRatePct.toFixed(2)}% Rate Posture`;
+    autoSubhead = `Borrowing costs & shelter pressures squeeze household budgets as public right-direction mood sits at ${fc.approvalBreakdown?.rightDirectionPct ?? 50}%.`;
+  } else if (fatiguePct >= 58) {
+    autoHeadline = `Voter Fatigue Mounts to ${fatiguePct.toFixed(1)}% as Opposition Gathers Pre-Election Momentum`;
+    autoSubhead = `Electorate mood shifts (${fc.fatigueStatusLabel || "High Weariness"}) while ${rulingParty} holds ${electoralFirstName(fc)} projected electoral votes.`;
+  } else if (corruptionIdx >= 38) {
+    autoHeadline = `Graft Controversy Deepens as Corruption Index Hits ${corruptionIdx}/100 Despite Fast Business Permits`;
+    autoSubhead = `Patronage charter delivers +${bizBoostPct.toFixed(1)}% permit velocity while eroding institutional trust and lifting crime pressure.`;
+  } else if (gdpGrowth >= 3.2) {
+    autoHeadline = `Industrial & AI Surge Propels U.S. Growth to +${gdpGrowth.toFixed(2)}% on Strong Productivity`;
+    autoSubhead = `Aggregate GDP reaches ${fmtUsdShort(c.aggregateGdp || 27.5e12)} with ${sol.toFixed(1)}/50.0 Standard of Living and ${unempPct.toFixed(1)}% unemployment.`;
+  }
+
+  const autoBody =
+    `The ${rulingParty} government operates under a ${baseTaxPct.toFixed(0)}% base tax posture and ${fedPolicy.shortLabel} federalism doctrine across ${state.nations?.[0]?.constituentStates?.length || 50} states. ` +
+    `Standard of Living registers ${sol.toFixed(1)}/50.0 while Equilibrium Max Fatigue targets ${Number(fc.fatigueEquilibrium ?? 24).toFixed(1)}%.\n` +
+    `${sideHeadlines[0]?.headline}: ${sideHeadlines[0]?.description || ""}`;
+
+  const useCustom = news.mode === "custom" && Boolean(String(news.leadHeadline || "").trim());
+
+  const governmentFigures = [
+    {
+      roleKey: "president",
+      office: "President of the United States",
+      name: figs.presidentName,
+      party: rulingParty,
+      color: partyObj.color || "#3b82f6",
+      badge: `${baseTaxPct.toFixed(0)}% Base Tax`,
+      detail: `${fedPolicy.shortLabel} · ${partyObj.politicalAlignment || "Executive"}`,
+    },
+    {
+      roleKey: "houseSpeaker",
+      office: "House Majority Leader",
+      name: figs.houseSpeakerName,
+      party: houseLead.name,
+      color: houseLead.color || "#3b82f6",
+      badge: `${houseLead.seats || 0} / 435 Seats`,
+      detail: `${house.isMajority ? "Floor Majority" : "Coalition Plurality"} · Need 218`,
+    },
+    {
+      roleKey: "senateLeader",
+      office: "Senate Majority Leader",
+      name: figs.senateLeaderName,
+      party: senateLead.name,
+      color: senateLead.color || "#3b82f6",
+      badge: `${senateLead.seats || 0} / 100 Seats`,
+      detail: fc.congress?.legislativeControlLabel || "U.S. Senate Chamber",
+    },
+    {
+      roleKey: "fedChair",
+      office: "Federal Reserve Chair",
+      name: figs.fedChairName,
+      party: "Monetary Policy",
+      color: "#06b6d4",
+      badge: `${fedRatePct.toFixed(2)}% Fed Rate`,
+      detail: `Headline CPI: ${inflationPct.toFixed(2)}% · U3: ${unempPct.toFixed(1)}%`,
+    },
+    {
+      roleKey: "treasurySecretary",
+      office: "Treasury & Debt Desk",
+      name: figs.treasurySecretaryName,
+      party: "Fiscal Account",
+      color: debtRatio > 115 ? "#f43f5e" : "#10b981",
+      badge: `${fmtUsdShort(c.publicDebt || usa.publicDebt || 34.5e12)} Debt`,
+      detail: `${debtRatio.toFixed(0)}% Debt/GDP · ${fmtSigned(fiscalBalPct, 1, "%")} Qtr Bal`,
+    },
+  ];
+
+  const autoTicker = [
+    `LIVE Q${tm.quarterNumber || 1}: US GDP ${fmtUsdShort(c.aggregateGdp || 27.5e12)} (${fmtSigned(gdpGrowth, 2, "%")} 1Y)`,
+    `POLL WATCH: Incumbent Approval ${approvePct.toFixed(1)}% · Right Direction ${Number(fc.approvalBreakdown?.rightDirectionPct ?? 50).toFixed(1)}%`,
+    `ELECTORAL PROJECTION: ${fc.projectedWinner || rulingParty} (${fc.electoralStandings?.[0]?.ev ?? 270} EV) vs Congress ${houseLead.name} (${houseLead.seats} House)`,
+    `GOVERNANCE ALERT: ${sideHeadlines[0]?.title} — ${sideHeadlines[0]?.delta1QFormatted}`,
+  ];
+  const tickerItems = String(news.breakingTickerOverride || "").trim()
+    ? [String(news.breakingTickerOverride).trim(), ...autoTicker]
+    : autoTicker;
+
+  return {
+    masthead: {
+      mastheadTitle: news.mastheadTitle || DEFAULT_NEWSPAPER_CONFIG.mastheadTitle,
+      tagline: news.tagline || DEFAULT_NEWSPAPER_CONFIG.tagline,
+      editionLabel: `Vol. ${Math.max(1, Number(tm.quarterNumber || 1))} · Quarterly Broadsheet Dispatch`,
+      crisisDate: tm.crisisDate || "2025-01-01",
+      quarterNumber: Number(tm.quarterNumber || 1),
+      daysElapsed: Math.round(Number(tm.daysElapsed || 0)),
+      nextPaymentDate: tm.nextPaymentDate || "2025-04-01",
+      daysUntilSettlement: Math.max(0, Math.round(Number(tm.dateDiff ?? 90))),
+      nextMidtermDate: state.electionSchedule?.nextMidtermDate || "2026-11-03",
+      nextElectionDate: state.electionSchedule?.nextElectionDate || "2028-11-07",
+      speechFreedomLabel: fc.speechFreedomLabel || "Constitutional Std (1.15x Voter Reactivity)",
+      speechSensitivityMultiplier: Number(fc.speechSensitivityMultiplier ?? 1.15),
+    },
+    governmentFigures,
+    leadStory: {
+      isCustom: useCustom,
+      headline: useCustom ? news.leadHeadline : autoHeadline,
+      subhead: useCustom && news.leadSubhead ? news.leadSubhead : autoSubhead,
+      body: useCustom && news.leadBody ? news.leadBody : autoBody,
+      byline: news.leadByline || DEFAULT_NEWSPAPER_CONFIG.leadByline,
+      autoHeadline,
+      autoSubhead,
+      autoBody,
+      updatedBy: news.updatedBy || null,
+      updatedAt: news.updatedAt || null,
+    },
+    approvalSummary: {
+      approvePct: Number(fc.approvalBreakdown?.approvePct ?? fc.incumbentApproval ?? 50),
+      disapprovePct: Number(fc.approvalBreakdown?.disapprovePct ?? 50),
+      netApproval: Number(fc.approvalBreakdown?.netApproval ?? 0),
+      rightDirectionPct: Number(fc.approvalBreakdown?.rightDirectionPct ?? 50),
+      wrongTrackPct: Number(fc.approvalBreakdown?.wrongTrackPct ?? 50),
+      financialSituation: fc.approvalBreakdown?.financialSituation || {
+        betterOffPct: 34,
+        samePct: 33,
+        worseOffPct: 33,
+      },
+      topIssues: (fc.approvalBreakdown?.topIssues || []).slice(0, 3),
+      drivers: (fc.approvalBreakdown?.drivers || []).slice(0, 4),
+      governmentFatigue: fatiguePct,
+      fatigueEquilibrium: Number(fc.fatigueEquilibrium ?? 24),
+      frustrationSpeedPct: Number(fc.frustrationSpeedPct ?? 16),
+      fatigueStatusLabel: fc.fatigueStatusLabel || "Fresh Mandate",
+      projectedWinner: fc.projectedWinner || rulingParty,
+      leaderEv: Number(fc.electoralStandings?.[0]?.ev ?? 0),
+      incumbentParty: rulingParty,
+    },
+    sideHeadlines,
+    governanceBoard,
+    tickerItems,
+  };
+}
+
+function electoralFirstName(fc) {
+  return fc?.electoralStandings?.[0]
+    ? `${fc.electoralStandings[0].name} (${fc.electoralStandings[0].ev} EV)`
+    : "projected";
+}
+
+/**
+ * Updates editable newspaper masthead, headlines, or government figures in state.
+ */
+export function updateNewspaperInState(state, payload = {}, actor = "Editor") {
+  ensureUsaState(state);
+  const curr = state.newspaper || structuredClone(DEFAULT_NEWSPAPER_CONFIG);
+
+  if (payload.action === "reset_to_auto") {
+    curr.mode = "auto";
+    curr.leadHeadline = "";
+    curr.leadSubhead = "";
+    curr.leadBody = "";
+    curr.breakingTickerOverride = "";
+  } else {
+    if (payload.mastheadTitle !== undefined) {
+      curr.mastheadTitle = String(payload.mastheadTitle).trim() || DEFAULT_NEWSPAPER_CONFIG.mastheadTitle;
+    }
+    if (payload.tagline !== undefined) {
+      curr.tagline = String(payload.tagline).trim() || DEFAULT_NEWSPAPER_CONFIG.tagline;
+    }
+    if (payload.mode === "auto" || payload.mode === "custom") {
+      curr.mode = payload.mode;
+    }
+    if (payload.leadHeadline !== undefined) {
+      curr.leadHeadline = String(payload.leadHeadline);
+    }
+    if (payload.leadSubhead !== undefined) {
+      curr.leadSubhead = String(payload.leadSubhead);
+    }
+    if (payload.leadBody !== undefined) {
+      curr.leadBody = String(payload.leadBody);
+    }
+    if (payload.leadByline !== undefined) {
+      curr.leadByline = String(payload.leadByline).trim() || DEFAULT_NEWSPAPER_CONFIG.leadByline;
+    }
+    if (payload.breakingTickerOverride !== undefined) {
+      curr.breakingTickerOverride = String(payload.breakingTickerOverride);
+    }
+    if (payload.governmentFigures && typeof payload.governmentFigures === "object") {
+      curr.governmentFigures = {
+        ...curr.governmentFigures,
+        ...(payload.governmentFigures.presidentName !== undefined
+          ? { presidentName: String(payload.governmentFigures.presidentName) }
+          : {}),
+        ...(payload.governmentFigures.houseSpeakerName !== undefined
+          ? { houseSpeakerName: String(payload.governmentFigures.houseSpeakerName) }
+          : {}),
+        ...(payload.governmentFigures.senateLeaderName !== undefined
+          ? { senateLeaderName: String(payload.governmentFigures.senateLeaderName) }
+          : {}),
+        ...(payload.governmentFigures.fedChairName !== undefined
+          ? { fedChairName: String(payload.governmentFigures.fedChairName) }
+          : {}),
+        ...(payload.governmentFigures.treasurySecretaryName !== undefined
+          ? { treasurySecretaryName: String(payload.governmentFigures.treasurySecretaryName) }
+          : {}),
+      };
+    }
+    if (payload.action === "adopt_auto_draft") {
+      evaluateSimulation(state);
+      const liveLead = state.newspaperDispatch?.leadStory;
+      if (liveLead) {
+        curr.leadHeadline = liveLead.autoHeadline;
+        curr.leadSubhead = liveLead.autoSubhead;
+        curr.leadBody = liveLead.autoBody;
+        curr.mode = "custom";
+      }
+    }
+  }
+
+  curr.updatedBy = actor || "Editor";
+  curr.updatedAt = new Date().toISOString();
+  state.newspaper = curr;
+  evaluateSimulation(state);
+  return state.newspaper;
+}
+
+/**
+ * Creates or updates a user-created map layer inside `state.customMaps`.
+ */
+export function upsertCustomMapInState(state, payload = {}, targetMapId = null, actor = "Cartographer") {
+  ensureUsaState(state);
+  const title = String(payload.title || "").trim();
+  if (!title) {
+    throw new Error("Map title is required.");
+  }
+
+  const list = Array.isArray(state.customMaps) ? [...state.customMaps] : [];
+  const lookupId = targetMapId || payload.id || null;
+  const idx = lookupId ? list.findIndex((m) => m.id === lookupId) : -1;
+  const existing = idx >= 0 ? list[idx] : {};
+
+  const mapId =
+    lookupId ||
+    `map_${title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 28) || "custom"}_${Date.now().toString(36)}`;
+
+  const dataMode = ["metric", "weighted_formula", "manual_paint"].includes(payload.dataMode)
+    ? payload.dataMode
+    : existing.dataMode || "metric";
+
+  const sanitizedOverrides = {};
+  const rawManual = payload.manualStateValues !== undefined ? payload.manualStateValues : existing.manualStateValues;
+  if (rawManual && typeof rawManual === "object") {
+    for (const [stName, entry] of Object.entries(rawManual)) {
+      if (!entry || typeof entry !== "object") continue;
+      sanitizedOverrides[stName] = {
+        ...(entry.value !== undefined && entry.value !== "" && entry.value !== null
+          ? { value: Number(entry.value) }
+          : {}),
+        ...(entry.label ? { label: String(entry.label).slice(0, 48) } : {}),
+        ...(entry.overrideColor ? { overrideColor: String(entry.overrideColor) } : {}),
+      };
+    }
+  }
+
+  const sanitizedWeights = {};
+  const rawWeights = payload.formulaWeights !== undefined ? payload.formulaWeights : existing.formulaWeights;
+  if (rawWeights && typeof rawWeights === "object") {
+    for (const [k, w] of Object.entries(rawWeights)) {
+      const n = Number(w);
+      if (Number.isFinite(n) && n > 0) sanitizedWeights[k] = n;
+    }
+  }
+
+  const mapObj = {
+    id: mapId,
+    kind: "custom",
+    title,
+    subtitle: String(payload.subtitle ?? existing.subtitle ?? "").slice(0, 180),
+    dataMode,
+    metricKey: String(payload.metricKey || existing.metricKey || "geoComposite"),
+    formulaWeights: Object.keys(sanitizedWeights).length > 0 ? sanitizedWeights : { hydrocarbonIndex: 50, humanCapitalIndex: 50 },
+    colorPalette: String(payload.colorPalette || existing.colorPalette || "emerald_surge"),
+    scaleType: payload.scaleType === "diverging" ? "diverging" : existing.scaleType === "diverging" ? "diverging" : "sequential",
+    unitSuffix: String(payload.unitSuffix !== undefined ? payload.unitSuffix : existing.unitSuffix ?? ""),
+    showLabels: ["code_value", "code_only", "none"].includes(payload.showLabels)
+      ? payload.showLabels
+      : existing.showLabels || "code_value",
+    overlays: {
+      resourceBasins: Boolean(payload.overlays?.resourceBasins ?? existing.overlays?.resourceBasins),
+      serviceClusters: Boolean(payload.overlays?.serviceClusters ?? existing.overlays?.serviceClusters),
+      stateCapitals: Boolean(payload.overlays?.stateCapitals ?? existing.overlays?.stateCapitals),
+    },
+    manualStateValues: sanitizedOverrides,
+    published: payload.published !== undefined ? Boolean(payload.published) : existing.published !== false,
+    author: existing.author || actor || "Cartographer",
+    updatedBy: actor || "Cartographer",
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (idx >= 0) {
+    list[idx] = mapObj;
+  } else {
+    list.push(mapObj);
+  }
+  state.customMaps = list;
+  evaluateSimulation(state);
+  return mapObj;
+}
+
+/**
+ * Deletes a custom map by ID from `state.customMaps`.
+ */
+export function deleteCustomMapInState(state, mapId) {
+  ensureUsaState(state);
+  const before = (state.customMaps || []).length;
+  state.customMaps = (state.customMaps || []).filter((m) => m.id !== mapId);
+  if (state.customMaps.length === before) {
+    throw new Error("Custom map not found.");
+  }
+  evaluateSimulation(state);
+  return true;
 }

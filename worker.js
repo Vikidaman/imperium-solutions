@@ -7,6 +7,9 @@ import {
   deletePoliticalPartyInState,
   executeSimulatedElectionInState,
   syncNationPostureToRulingParty,
+  updateNewspaperInState,
+  upsertCustomMapInState,
+  deleteCustomMapInState,
 } from "./server/engine.js";
 import { buildSimplifiedSeed } from "./server/simplifiedSeedConfig.js";
 import {
@@ -801,6 +804,65 @@ export async function handleWorkerRequest(request, env, fetchImpl = fetch) {
             toastMessage: `${electionType}: ${summaryLabel}.`,
             activityLog: await getActivityLog(db, sessionId, 60),
           });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 400);
+        }
+      }
+
+      if (subAction === "newspaper" && request.method === "PATCH") {
+        const sess = await getSession(env, request.url, sessionId);
+        if (!sess) return jsonResponse({ error: "Session not found" }, 404);
+        try {
+          lastUserMutationAt = Date.now();
+          const body = await request.json().catch(() => ({}));
+          const newspaper = updateNewspaperInState(sess.state, body, authActorName);
+          await saveStateToD1(db, sess);
+          const desc =
+            body.action === "reset_to_auto"
+              ? "Reverted Front-Page Lead to Auto-Wire"
+              : `Published Front-Page Gazette (${newspaper.mode === "custom" ? "Custom Headline" : "Masthead & Figures"})`;
+          await logActivity(db, sessionId, authActorName, desc, newspaper.leadHeadline || "");
+          return jsonResponse({
+            session: sess,
+            newspaper,
+            newspaperDispatch: sess.state.newspaperDispatch,
+            activityLog: await getActivityLog(db, sessionId, 60),
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 400);
+        }
+      }
+
+      if (subAction === "maps") {
+        const sess = await getSession(env, request.url, sessionId);
+        if (!sess) return jsonResponse({ error: "Session not found" }, 404);
+        const targetMapId = parts[4] ? decodeURIComponent(parts[4]) : null;
+        try {
+          if (request.method === "POST" || (request.method === "PATCH" && targetMapId)) {
+            lastUserMutationAt = Date.now();
+            const body = await request.json().catch(() => ({}));
+            const savedMap = upsertCustomMapInState(sess.state, body, targetMapId, authActorName);
+            await saveStateToD1(db, sess);
+            await logActivity(
+              db,
+              sessionId,
+              authActorName,
+              `${request.method === "POST" ? "Created" : "Updated"} Atlas Map: ${savedMap.title}`,
+              savedMap.dataMode
+            );
+            return jsonResponse({
+              session: sess,
+              map: savedMap,
+              activityLog: await getActivityLog(db, sessionId, 60),
+            });
+          }
+          if (request.method === "DELETE" && targetMapId) {
+            lastUserMutationAt = Date.now();
+            deleteCustomMapInState(sess.state, targetMapId);
+            await saveStateToD1(db, sess);
+            await logActivity(db, sessionId, authActorName, `Deleted Custom Map: ${targetMapId}`, "");
+            return jsonResponse({ session: sess, activityLog: await getActivityLog(db, sessionId, 60) });
+          }
         } catch (err) {
           return jsonResponse({ error: err.message }, 400);
         }

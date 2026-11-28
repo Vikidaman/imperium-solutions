@@ -15,6 +15,7 @@ import {
   LogOut,
   Vote,
   Users,
+  Newspaper,
 } from "lucide-react";
 import InteractiveWorldMap from "./components/InteractiveWorldMap";
 import DirectorLoginPortal from "./components/DirectorLoginPortal";
@@ -22,6 +23,7 @@ import { computeTaxRatesFromPosture } from "../server/simplifiedSeedConfig";
 import { ROLE_PRESETS, userHasPermission } from "./data/authRolesConfig";
 
 const AdminAccessModal = lazy(() => import("./components/AdminAccessModal"));
+const NewspaperFrontPageView = lazy(() => import("./components/NewspaperFrontPageView"));
 
 const MarketsAndTechView = lazy(() => import("./components/MarketsAndTechView"));
 const LedgerAndTimeView = lazy(() => import("./components/LedgerAndTimeView"));
@@ -105,6 +107,8 @@ export default function App() {
   );
   const canEditTime = hasPerm("manage_time_ledger");
   const canEditFiscal = hasPerm("manage_fiscal_monetary");
+  const canEditHeadlines = hasPerm("edit_headlines");
+  const canManageMaps = hasPerm("manage_maps");
   const canEditParties = hasPerm("manage_parties");
   const canEditElections = hasPerm("manage_elections");
   const canEditMarkets = hasPerm("manage_markets_tech");
@@ -113,7 +117,8 @@ export default function App() {
   const [sessionData, setSessionData] = useState(null);
   const [ledgerHistory, setLedgerHistory] = useState([]);
   const [activityLog, setActivityLog] = useState([]);
-  const [activeTab, setActiveTab] = useState("map");
+  const [activeTab, setActiveTab] = useState("home");
+  const [atlasInitialMapId, setAtlasInitialMapId] = useState("electoral_cnn");
   const [marketsSubTab, setMarketsSubTab] = useState("supplychain");
   const [partiesSubTab, setPartiesSubTab] = useState("elections");
   const [focusedElectionState, setFocusedElectionState] = useState(null);
@@ -792,6 +797,102 @@ export default function App() {
     }
   };
 
+  const handleUpdateNewspaper = async (payload) => {
+    if (guardReadOnly("edit_headlines")) return null;
+    mutationInFlightRef.current += 1;
+    lastMutationTimeRef.current = Date.now();
+    try {
+      const res = await fetch(`/api/sessions/${activeSessionId}/newspaper`, {
+        method: "PATCH",
+        headers: getMutationHeaders(),
+        body: JSON.stringify({ ...payload, actor: actorName }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        lastMutationTimeRef.current = Date.now();
+        stateVersionRef.current = Math.max(
+          stateVersionRef.current,
+          Number(data.session?.state?.version) || 0
+        );
+        setSessionData(data.session);
+        setActivityLog(data.activityLog || []);
+        showToast("Front-Page Gazette published.");
+        return data.newspaper || null;
+      }
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || "Failed to publish headlines.");
+      return null;
+    } finally {
+      mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1);
+    }
+  };
+
+  const handleSaveCustomMap = async (payload, existingMapId = null) => {
+    if (guardReadOnly("manage_maps")) return null;
+    mutationInFlightRef.current += 1;
+    lastMutationTimeRef.current = Date.now();
+    try {
+      const url = existingMapId
+        ? `/api/sessions/${activeSessionId}/maps/${encodeURIComponent(existingMapId)}`
+        : `/api/sessions/${activeSessionId}/maps`;
+      const res = await fetch(url, {
+        method: existingMapId ? "PATCH" : "POST",
+        headers: getMutationHeaders(),
+        body: JSON.stringify({ ...payload, actor: actorName }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        lastMutationTimeRef.current = Date.now();
+        stateVersionRef.current = Math.max(
+          stateVersionRef.current,
+          Number(data.session?.state?.version) || 0
+        );
+        setSessionData(data.session);
+        setActivityLog(data.activityLog || []);
+        showToast(`Saved map "${data.map?.title || payload.title}".`);
+        return data.map || null;
+      }
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || "Failed to save custom map.");
+      return null;
+    } finally {
+      mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1);
+    }
+  };
+
+  const handleDeleteCustomMap = async (mapId) => {
+    if (guardReadOnly("manage_maps")) return false;
+    mutationInFlightRef.current += 1;
+    lastMutationTimeRef.current = Date.now();
+    try {
+      const res = await fetch(
+        `/api/sessions/${activeSessionId}/maps/${encodeURIComponent(mapId)}`,
+        {
+          method: "DELETE",
+          headers: getMutationHeaders(),
+          body: JSON.stringify({ actor: actorName }),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        lastMutationTimeRef.current = Date.now();
+        stateVersionRef.current = Math.max(
+          stateVersionRef.current,
+          Number(data.session?.state?.version) || 0
+        );
+        setSessionData(data.session);
+        setActivityLog(data.activityLog || []);
+        showToast("Custom map removed.");
+        return true;
+      }
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || "Failed to delete custom map.");
+      return false;
+    } finally {
+      mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1);
+    }
+  };
+
   if (!authChecking && showLoginPortal && !isDirector) {
     return (
       <DirectorLoginPortal
@@ -830,7 +931,9 @@ export default function App() {
   const state = sessionData.state;
   const tm = state.timeManager || {};
   const activeTabCanEdit =
-    activeTab === "map"
+    activeTab === "home"
+      ? canEditHeadlines
+      : activeTab === "map"
       ? canEditFiscal
       : activeTab === "parties"
       ? canEditParties || canEditElections
@@ -858,12 +961,17 @@ export default function App() {
             </div>
           </div>
 
-          {/* 4 Focused Navigation Tabs */}
+          {/* 5 Focused Navigation Tabs */}
           <nav className="flex flex-wrap items-center gap-1.5">
             {[
               {
+                id: "home",
+                label: "Front Page Gazette",
+                icon: Newspaper,
+              },
+              {
                 id: "map",
-                label: "US Map, 50 States & Cabinet",
+                label: "Unified Atlas & Cabinet",
                 icon: Globe2,
               },
               {
@@ -1056,12 +1164,42 @@ export default function App() {
               </div>
             }
           >
+            {activeTab === "home" && (
+              <NewspaperFrontPageView
+                state={state}
+                canEditHeadlines={canEditHeadlines}
+                onUpdateNewspaper={handleUpdateNewspaper}
+                onOpenFullAtlas={(mapId) => {
+                  setAtlasInitialMapId(mapId || "electoral_cnn");
+                  setActiveTab("map");
+                }}
+                onOpenCabinet={() => {
+                  setAtlasInitialMapId("state_gdp");
+                  setActiveTab("map");
+                }}
+                onOpenElections={() => {
+                  setFocusedElectionState(null);
+                  setPartiesSubTab("elections");
+                  setActiveTab("parties");
+                }}
+                onOpenPartyStudio={() => {
+                  setFocusedElectionState(null);
+                  setPartiesSubTab("studio");
+                  setActiveTab("parties");
+                }}
+              />
+            )}
+
             {activeTab === "map" && (
               <InteractiveWorldMap
                 state={state}
                 onUpdateNation={handleUpdateNation}
                 onResetScenario={canEditTime ? handleResetScenario : null}
                 onRunElection={canEditElections ? handleRunElection : null}
+                canManageMaps={canManageMaps}
+                initialMapId={atlasInitialMapId}
+                onSaveCustomMap={handleSaveCustomMap}
+                onDeleteCustomMap={handleDeleteCustomMap}
                 onOpenPartyStudio={() => {
                   setFocusedElectionState(null);
                   setPartiesSubTab("studio");
@@ -1092,7 +1230,10 @@ export default function App() {
                 onUpsertParty={handleUpsertParty}
                 onDeleteParty={handleDeleteParty}
                 onRunElection={handleRunElection}
-                onReturnToMap={() => handleJumpToTab("map")}
+                onReturnToMap={() => {
+                  setAtlasInitialMapId("electoral_cnn");
+                  handleJumpToTab("map");
+                }}
                 onSetRulingParty={(party) =>
                   handleUpdateNation("nation_usa", {
                     rulingParty: party.name,
