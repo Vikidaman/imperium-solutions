@@ -42,6 +42,10 @@ import {
   computeTaxRatesFromPosture,
 } from "../../server/simplifiedSeedConfig";
 import { US_STATES_CATALOG } from "../data/usStatesData";
+import {
+  pointInRings,
+  projectGeoPointForState,
+} from "../utils/statePolygonSplitter";
 
 const FUNDING_TIER_ORDER = ["underfunded", "standard", "priority", "landmark"];
 const SOCIAL_LEVEL_ORDER = ["low", "balanced", "strong"];
@@ -213,22 +217,28 @@ function CnnElectoralWallMap({
   const inspectedStateName = hoveredState || selectedStateName || "Pennsylvania";
   const inspected = byName.get(inspectedStateName) || stateResults[0];
 
-  const statePaths = useMemo(
-    () =>
-      US_STATES_GEO.features
-        .map((feat) => ({
-          name: feat.properties?.name || "",
-          d: featureToSvgPath(feat),
-        }))
-        .filter((f) => f.d && byName.has(f.name)),
-    [byName]
-  );
+  const statePaths = useMemo(() => {
+    const canonical = US_STATES_GEO.features
+      .map((feat) => ({
+        name: feat.properties?.name || "",
+        d: featureToSvgPath(feat),
+      }))
+      .filter((f) => f.d && byName.has(f.name));
+    const custom = (stateResults || [])
+      .filter((st) => st.isCustomState && st.svgPathD)
+      .map((st) => ({
+        name: st.stateName,
+        d: st.svgPathD,
+      }));
+    return [...canonical, ...custom];
+  }, [byName, stateResults]);
 
   const calloutStates = useMemo(
     () =>
-      NORTHEAST_CALLOUT_CODES.map((code) =>
-        stateResults.find((s) => s.code === code)
-      ).filter(Boolean),
+      (stateResults || []).filter((s) => {
+        const rootCode = US_STATES_CATALOG[s.rootStateName || s.stateName]?.code || s.code;
+        return NORTHEAST_CALLOUT_CODES.includes(rootCode);
+      }),
     [stateResults]
   );
 
@@ -327,16 +337,19 @@ function CnnElectoralWallMap({
 
             {/* State Code + EV Labels on Larger States */}
             {stateResults.map((st) => {
-              const meta = US_STATES_CATALOG[st.stateName];
-              if (!meta || NORTHEAST_CALLOUT_CODES.includes(st.code)) return null;
-              let pt;
-              if (st.stateName === "Alaska") pt = [115, 480];
-              else if (st.stateName === "Hawaii") pt = [280, 505];
-              else if (meta.coords) pt = projectConusAlbers(meta.coords[1], meta.coords[0]);
+              const rootCode = US_STATES_CATALOG[st.rootStateName || st.stateName]?.code || st.code;
+              if (NORTHEAST_CALLOUT_CODES.includes(rootCode)) return null;
+              let pt = Array.isArray(st.centroid) && st.centroid.length === 2 ? st.centroid : null;
+              if (!pt) {
+                const meta = US_STATES_CATALOG[st.stateName];
+                if (st.stateName === "Alaska") pt = [115, 480];
+                else if (st.stateName === "Hawaii") pt = [280, 505];
+                else if (meta?.coords) pt = projectConusAlbers(meta.coords[1], meta.coords[0]);
+              }
               if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) return null;
               return (
                 <g
-                  key={`lbl-${st.code}`}
+                  key={`lbl-${st.code}-${st.stateName}`}
                   className="pointer-events-none"
                   transform={`translate(${pt[0].toFixed(1)}, ${pt[1].toFixed(1)})`}
                 >
@@ -503,7 +516,7 @@ function StateCountyImpressionMap({ stateObj }) {
 
   const countyModel = useMemo(() => {
     if (!fips) return { paths: [], width: 640, height: 380 };
-    const feats = US_COUNTIES_GEO.features.filter((f) =>
+    let feats = US_COUNTIES_GEO.features.filter((f) =>
       String(f.id || "").padStart(5, "0").startsWith(fips)
     );
     if (feats.length === 0) return { paths: [], width: 640, height: 380 };
@@ -524,6 +537,26 @@ function StateCountyImpressionMap({ stateObj }) {
         }
       }
     };
+
+    if (Array.isArray(stateObj?.svgPolygons) && stateObj.svgPolygons.length > 0) {
+      const rootName = stateObj.rootStateName || stateObj.stateName;
+      const filteredFeats = feats.filter((feat) => {
+        let sLon = 0;
+        let sLat = 0;
+        let cnt = 0;
+        iterateRings(feat.geometry, (ring) => {
+          for (const [rawLon, lat] of ring) {
+            sLon += normLon(rawLon);
+            sLat += lat;
+            cnt++;
+          }
+        });
+        if (!cnt) return false;
+        const svgPt = projectGeoPointForState(sLon / cnt, sLat / cnt, rootName);
+        return pointInRings(svgPt, stateObj.svgPolygons);
+      });
+      if (filteredFeats.length > 0) feats = filteredFeats;
+    }
 
     for (const feat of feats) {
       iterateRings(feat.geometry, (ring) => {

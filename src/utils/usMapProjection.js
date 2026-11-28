@@ -1,57 +1,29 @@
 import * as topojson from "topojson-client";
 import usAtlas from "us-atlas/states-10m.json";
 import usCountiesAtlas from "us-atlas/counties-10m.json";
+import {
+  projectConusAlbers,
+  projectAlaska,
+  projectHawaii,
+  projectGeoPointForState,
+  invertGeoPointForState,
+  ensurePositiveArea,
+  polygonsToSvgPathD,
+  computePolygonsCentroid,
+} from "./statePolygonSplitter.js";
+
+export {
+  projectConusAlbers,
+  projectAlaska,
+  projectHawaii,
+  projectGeoPointForState,
+  invertGeoPointForState,
+};
 
 export const NORTHEAST_CALLOUT_CODES = ["VT", "NH", "MA", "RI", "CT", "NJ", "DE", "MD", "DC"];
 
 export const US_STATES_GEO = topojson.feature(usAtlas, usAtlas.objects.states);
 export const US_COUNTIES_GEO = topojson.feature(usCountiesAtlas, usCountiesAtlas.objects.counties);
-
-// Albers Equal-Area Conic projection centered on CONUS -> 940x560 canvas
-export function projectConusAlbers(lon, lat) {
-  const rad = Math.PI / 180;
-  const phi0 = 37.5 * rad;
-  const phi1 = 29.5 * rad;
-  const phi2 = 45.5 * rad;
-  const lam0 = -96 * rad;
-
-  const n = 0.5 * (Math.sin(phi1) + Math.sin(phi2));
-  const c = Math.cos(phi1) ** 2 + 2 * n * Math.sin(phi1);
-  const rho0 = Math.sqrt(Math.max(0.0001, c - 2 * n * Math.sin(phi0))) / n;
-
-  const phi = lat * rad;
-  const lam = lon * rad;
-  const rho = Math.sqrt(Math.max(0.0001, c - 2 * n * Math.sin(phi))) / n;
-  const theta = n * (lam - lam0);
-
-  const scale = 1040;
-  const x = 475 + scale * rho * Math.sin(theta);
-  const y = 265 - scale * (rho0 - rho * Math.cos(theta));
-  return [x, y];
-}
-
-export function projectAlaska(lon, lat) {
-  const unwrapped = lon > 0 ? lon - 360 : lon;
-  const x = 42 + ((unwrapped + 174) / (174 - 129)) * 165;
-  const y = 415 + ((72 - lat) / (72 - 51)) * 120;
-  return [x, y];
-}
-
-export function projectHawaii(lon, lat) {
-  const x = 225 + ((lon + 161) / 7.5) * 95;
-  const y = 465 + ((22.6 - lat) / 4.2) * 65;
-  return [x, y];
-}
-
-export function projectGeoPointForState(lon, lat, stateName = "") {
-  if (stateName === "Alaska" || lat > 50 || lon < -128) {
-    return projectAlaska(lon, lat);
-  }
-  if (stateName === "Hawaii" || (lat < 24 && lon < -150)) {
-    return projectHawaii(lon, lat);
-  }
-  return projectConusAlbers(lon, lat);
-}
 
 function ringToSvgPath(ring, projectFn) {
   let d = "";
@@ -155,4 +127,78 @@ export function getProjectedUsStateFeatures() {
 
   cachedStateFeatures = features;
   return cachedStateFeatures;
+}
+
+/**
+ * Returns projected 2D SVG polygons (`Array<Array<[x, y]>>`) for any canonical US state
+ * OR an existing custom split state so physical borders can be drawn across either.
+ */
+export function getRawStatePolygonsFromGeo(stateName, customStates = []) {
+  const customMatch = (customStates || []).find((cs) => cs.name === stateName || cs.id === stateName);
+  if (customMatch && Array.isArray(customMatch.svgPolygons) && customMatch.svgPolygons.length > 0) {
+    return {
+      polygons: customMatch.svgPolygons,
+      rootStateName: customMatch.rootStateName || customMatch.name,
+      isCustom: true,
+      customState: customMatch,
+    };
+  }
+
+  const feat = US_STATES_GEO.features.find((f) => f.properties?.name === stateName);
+  if (!feat || !feat.geometry) return null;
+
+  const proj =
+    stateName === "Alaska"
+      ? projectAlaska
+      : stateName === "Hawaii"
+      ? projectHawaii
+      : projectConusAlbers;
+
+  const { type, coordinates } = feat.geometry;
+  const outerRings =
+    type === "Polygon"
+      ? [coordinates[0]]
+      : type === "MultiPolygon"
+      ? coordinates.map((poly) => poly[0])
+      : [];
+
+  const polygons = outerRings
+    .map((ring) => ensurePositiveArea(ring.map(([lon, lat]) => proj(lon, lat))))
+    .filter((r) => r.length >= 3);
+
+  return {
+    polygons,
+    rootStateName: stateName,
+    isCustom: false,
+    customState: null,
+  };
+}
+
+/**
+ * Returns active projected SVG features combining canonical US states (excluding replaced root states)
+ * and all user-created split states in `state.customStates`.
+ */
+export function getEffectiveProjectedStateFeatures(state = {}) {
+  const customStates = Array.isArray(state?.customStates) ? state.customStates : [];
+  const replacedRootStates = new Set(customStates.map((cs) => cs.rootStateName).filter(Boolean));
+
+  const base = getProjectedUsStateFeatures()
+    .filter((f) => !replacedRootStates.has(f.name))
+    .map((f) => ({
+      ...f,
+      isCustom: false,
+      rootStateName: f.name,
+      customState: null,
+    }));
+
+  const custom = customStates.map((cs) => ({
+    name: cs.name,
+    d: cs.svgPathD || polygonsToSvgPathD(cs.svgPolygons || []),
+    centroid: cs.centroid || computePolygonsCentroid(cs.svgPolygons || []),
+    isCustom: true,
+    rootStateName: cs.rootStateName,
+    customState: cs,
+  }));
+
+  return [...base, ...custom];
 }

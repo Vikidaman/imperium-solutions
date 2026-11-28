@@ -29,6 +29,8 @@ import {
   Eye,
   AlertTriangle,
   Scale,
+  Scissors,
+  Undo2,
 } from "lucide-react";
 import { formatCompactCurrency, formatCompactNumber } from "../utils/formatters";
 import { US_STATES_CATALOG } from "../data/usStatesData";
@@ -195,6 +197,9 @@ const InteractiveWorldMap = ({
   initialMapId = "electoral_cnn",
   onSaveCustomMap,
   onDeleteCustomMap,
+  onSplitState,
+  onUpdateCustomState,
+  onRestoreRootState,
   isReadOnly = false,
 }) => {
   const nations = nationsProp || state?.nations || [];
@@ -203,6 +208,7 @@ const InteractiveWorldMap = ({
   const c = usa?.computed || {};
 
   const [selectedStateName, setSelectedStateName] = useState("California");
+  const [splitterRequest, setSplitterRequest] = useState(null);
   const [stateSearch, setStateSearch] = useState("");
   const [stateFilter, setStateFilter] = useState("all");
   const [sortBy, setSortBy] = useState("gdp");
@@ -226,16 +232,101 @@ const InteractiveWorldMap = ({
       (state?.electionForecast?.stateResults || []).map((s) => [s.stateName, s])
     );
 
-    return Object.entries(US_STATES_CATALOG).map(([name, meta]) => {
-      const geoRaw = getUsStateEndowment(name) || {};
-      const srvRaw = getUsStateServicesEndowment(name) || {};
-      const elecState = elecByName.get(name) || null;
-      const stateGdp = totalGdp * (meta.gdpShare || 0);
-      const statePops = totalPops * (meta.popShare || 0);
-      const gdpPerWorker = statePops > 0 ? stateGdp / statePops : 0;
+    const customStates = Array.isArray(state?.customStates) ? state.customStates : [];
+    const replacedRootStates = new Set(customStates.map((cs) => cs.rootStateName).filter(Boolean));
 
-      const scaleIndex = (rawVal, factor) =>
-        Math.min(100, Math.max(0, Math.round((rawVal || 0) * factor)));
+    const scaleIndex = (rawVal, factor) =>
+      Math.min(100, Math.max(0, Math.round((rawVal || 0) * factor)));
+
+    const canonicalRows = Object.entries(US_STATES_CATALOG)
+      .filter(([name]) => !replacedRootStates.has(name))
+      .map(([name, meta]) => {
+        const geoRaw = getUsStateEndowment(name) || {};
+        const srvRaw = getUsStateServicesEndowment(name) || {};
+        const elecState = elecByName.get(name) || null;
+        const stateGdp = totalGdp * (meta.gdpShare || 0);
+        const statePops = totalPops * (meta.popShare || 0);
+        const gdpPerWorker = statePops > 0 ? stateGdp / statePops : 0;
+
+        const hydrocarbonIndex = scaleIndex(geoRaw.hydrocarbonIndex, resourceMult);
+        const mineralIndex = scaleIndex(geoRaw.mineralIndex, resourceMult);
+        const arableLandIndex = scaleIndex(geoRaw.arableLandIndex, agriMult);
+        const logisticsWaterwayIndex = scaleIndex(geoRaw.logisticsWaterwayIndex, portMult);
+
+        const humanCapitalIndex = scaleIndex(srvRaw.humanCapitalIndex, stemMult);
+        const urbanAgglomerationIndex = scaleIndex(srvRaw.urbanAgglomerationIndex, urbanMult);
+        const financialDepthIndex = scaleIndex(srvRaw.financialDepthIndex, financeMult);
+        const digitalConnectivityIndex = scaleIndex(srvRaw.digitalConnectivityIndex, digitalMult);
+        const consumerAmenityIndex = scaleIndex(srvRaw.consumerAmenityIndex, amenityMult);
+
+        const geoComposite = Math.round(
+          (hydrocarbonIndex + mineralIndex + arableLandIndex + logisticsWaterwayIndex) / 4
+        );
+        const srvComposite = Math.round(
+          (humanCapitalIndex +
+            urbanAgglomerationIndex +
+            financialDepthIndex +
+            digitalConnectivityIndex +
+            consumerAmenityIndex) /
+            5
+        );
+
+        return {
+          id: meta.code || name.slice(0, 2).toUpperCase(),
+          name,
+          capital: meta.capital,
+          region: meta.region,
+          role: meta.role,
+          gdpShare: meta.gdpShare || 0,
+          popShare: meta.popShare || 0,
+          isTerritory: meta.status === "TERRITORY",
+          isCustomState: false,
+          rootStateName: name,
+          stateGdp,
+          statePops,
+          gdpPerWorker,
+          elecState,
+          governorParty: elecState?.federalism?.governorParty || null,
+          governorColor: elecState?.federalism?.governorColor || "#64748b",
+          federalAdherencePct: elecState?.federalism?.federalAdherencePct ?? null,
+          serviceClusters: srvRaw.primaryClusters || [],
+          resourceBasins: geoRaw.primaryBasins || [],
+          geo: {
+            ...geoRaw,
+            hydrocarbonIndex,
+            mineralIndex,
+            arableLandIndex,
+            logisticsWaterwayIndex,
+            rawHydrocarbonIndex: geoRaw.hydrocarbonIndex || 0,
+            rawMineralIndex: geoRaw.mineralIndex || 0,
+            rawArableLandIndex: geoRaw.arableLandIndex || 0,
+            rawLogisticsWaterwayIndex: geoRaw.logisticsWaterwayIndex || 0,
+            compositeScore: geoComposite,
+          },
+          srv: {
+            ...srvRaw,
+            humanCapitalIndex,
+            urbanAgglomerationIndex,
+            financialDepthIndex,
+            digitalConnectivityIndex,
+            consumerAmenityIndex,
+            rawHumanCapitalIndex: srvRaw.humanCapitalIndex || 0,
+            rawUrbanAgglomerationIndex: srvRaw.urbanAgglomerationIndex || 0,
+            rawFinancialDepthIndex: srvRaw.financialDepthIndex || 0,
+            rawDigitalConnectivityIndex: srvRaw.digitalConnectivityIndex || 0,
+            rawConsumerAmenityIndex: srvRaw.consumerAmenityIndex || 0,
+            compositeServicesScore: srvComposite,
+          },
+        };
+      });
+
+    const customRows = customStates.map((cs) => {
+      const geoRaw = cs.geoEndowments || {};
+      const srvRaw = cs.srvEndowments || {};
+      const elecState = elecByName.get(cs.name) || null;
+      const stateGdp = totalGdp * (cs.gdpShare || 0);
+      const statePops = totalPops * (cs.popShare || 0);
+      const gdpPerWorker = statePops > 0 ? stateGdp / statePops : 0;
 
       const hydrocarbonIndex = scaleIndex(geoRaw.hydrocarbonIndex, resourceMult);
       const mineralIndex = scaleIndex(geoRaw.mineralIndex, resourceMult);
@@ -249,11 +340,7 @@ const InteractiveWorldMap = ({
       const consumerAmenityIndex = scaleIndex(srvRaw.consumerAmenityIndex, amenityMult);
 
       const geoComposite = Math.round(
-        (hydrocarbonIndex +
-          mineralIndex +
-          arableLandIndex +
-          logisticsWaterwayIndex) /
-          4
+        (hydrocarbonIndex + mineralIndex + arableLandIndex + logisticsWaterwayIndex) / 4
       );
       const srvComposite = Math.round(
         (humanCapitalIndex +
@@ -265,14 +352,17 @@ const InteractiveWorldMap = ({
       );
 
       return {
-        id: meta.code || name.slice(0, 2).toUpperCase(),
-        name,
-        capital: meta.capital,
-        region: meta.region,
-        role: meta.role,
-        gdpShare: meta.gdpShare || 0,
-        popShare: meta.popShare || 0,
-        isTerritory: meta.status === "TERRITORY",
+        id: cs.code || cs.name.slice(0, 3).toUpperCase(),
+        customStateId: cs.id,
+        name: cs.name,
+        capital: cs.capital,
+        region: cs.region,
+        role: cs.role,
+        gdpShare: cs.gdpShare || 0,
+        popShare: cs.popShare || 0,
+        isTerritory: false,
+        isCustomState: true,
+        rootStateName: cs.rootStateName,
         stateGdp,
         statePops,
         gdpPerWorker,
@@ -280,8 +370,9 @@ const InteractiveWorldMap = ({
         governorParty: elecState?.federalism?.governorParty || null,
         governorColor: elecState?.federalism?.governorColor || "#64748b",
         federalAdherencePct: elecState?.federalism?.federalAdherencePct ?? null,
+        serviceClusters: cs.serviceClusters || [],
+        resourceBasins: cs.resourceBasins || [],
         geo: {
-          ...geoRaw,
           hydrocarbonIndex,
           mineralIndex,
           arableLandIndex,
@@ -293,7 +384,6 @@ const InteractiveWorldMap = ({
           compositeScore: geoComposite,
         },
         srv: {
-          ...srvRaw,
           humanCapitalIndex,
           urbanAgglomerationIndex,
           financialDepthIndex,
@@ -308,13 +398,24 @@ const InteractiveWorldMap = ({
         },
       };
     });
+
+    return [...canonicalRows, ...customRows];
   }, [
     c.aggregateGdp,
     c.effectiveWorkingPops,
     c.endowmentPolicyMultipliers,
     usa?.workingPops,
     state?.electionForecast?.stateResults,
+    state?.customStates,
   ]);
+
+  useEffect(() => {
+    const customList = Array.isArray(state?.customStates) ? state.customStates : [];
+    const replacedMatch = customList.find((cs) => cs.rootStateName === selectedStateName);
+    if (replacedMatch) {
+      setSelectedStateName(replacedMatch.name);
+    }
+  }, [state?.customStates, selectedStateName]);
 
   const selectedState = useMemo(() => {
     return (
@@ -742,6 +843,10 @@ const InteractiveWorldMap = ({
               canManageMaps={canManageMaps}
               onSaveCustomMap={onSaveCustomMap}
               onDeleteCustomMap={onDeleteCustomMap}
+              onSplitState={onSplitState}
+              onUpdateCustomState={onUpdateCustomState}
+              onRestoreRootState={onRestoreRootState}
+              splitterRequest={splitterRequest}
             />
           </div>
 
@@ -750,7 +855,7 @@ const InteractiveWorldMap = ({
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 shadow-xl">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-4 mb-4">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <MapPin className="w-4 h-4 text-blue-400" />
                     <h3 className="text-lg font-bold text-white">
                       {selectedState.name}{" "}
@@ -761,6 +866,11 @@ const InteractiveWorldMap = ({
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700">
                       {selectedState.region}
                     </span>
+                    {selectedState.isCustomState && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                        Split From {selectedState.rootStateName}
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-slate-400 mt-1">
                     Capital:{" "}
@@ -772,6 +882,53 @@ const InteractiveWorldMap = ({
                       {selectedState.role}
                     </span>
                   </p>
+                  {canManageMaps && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSplitterRequest({
+                            seq: Date.now(),
+                            mode: "split",
+                            stateName: selectedState.name,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Scissors className="w-3 h-3" /> Draw Border &amp; Split
+                      </button>
+                      {selectedState.isCustomState && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSplitterRequest({
+                                seq: Date.now(),
+                                mode: "edit_clusters",
+                                stateName: selectedState.name,
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Cpu className="w-3 h-3" /> Configure Clusters
+                          </button>
+                          {onRestoreRootState && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRestoreRootState(selectedState.rootStateName).then(() =>
+                                  setSelectedStateName(selectedState.rootStateName)
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Undo2 className="w-3 h-3" /> Restore {selectedState.rootStateName}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-4">

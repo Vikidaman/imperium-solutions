@@ -30,6 +30,9 @@ import {
   updateNewspaperInState,
   upsertCustomMapInState,
   deleteCustomMapInState,
+  splitStateInSimulation,
+  updateCustomStateClustersInSimulation,
+  restoreRootStateInSimulation,
 } from "./engine.js";
 import {
   handleAuthRequest,
@@ -828,6 +831,71 @@ app.delete("/api/sessions/:id/maps/:mapId", (req, res) => {
     deleteCustomMapInState(sess.state, decoded);
     persistAndBroadcast(id, req.body?.actor, `Deleted Custom Map: ${decoded}`, "");
     res.json({ session: sess, activityLog: getActivityLog(id, 60) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post("/api/sessions/:id/custom-states/split", (req, res) => {
+  const { id } = req.params;
+  const sess = getCachedSession(id);
+  if (!sess) return res.status(404).json({ error: "Session not found" });
+
+  try {
+    const { actor, ...payload } = req.body || {};
+    const out = splitStateInSimulation(sess.state, payload, actor || "Cartographer");
+    persistAndBroadcast(
+      id,
+      actor,
+      `Split ${payload.parentStateName} into ${out.created[0].name} & ${out.created[1].name}`,
+      `${out.created[0].code} / ${out.created[1].code}`
+    );
+    res.json({
+      session: sess,
+      created: out.created,
+      customStates: out.customStates,
+      activityLog: getActivityLog(id, 60),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch("/api/sessions/:id/custom-states/:stateId", (req, res) => {
+  const { id, stateId } = req.params;
+  const sess = getCachedSession(id);
+  if (!sess) return res.status(404).json({ error: "Session not found" });
+
+  try {
+    const { actor, ...payload } = req.body || {};
+    const updated = updateCustomStateClustersInSimulation(
+      sess.state,
+      decodeURIComponent(stateId),
+      payload,
+      actor || "Cartographer"
+    );
+    persistAndBroadcast(
+      id,
+      actor,
+      `Configured Clusters for ${updated.name}`,
+      `${updated.serviceClusters?.length || 0} service, ${updated.resourceBasins?.length || 0} resource`
+    );
+    res.json({ session: sess, customState: updated, activityLog: getActivityLog(id, 60) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete("/api/sessions/:id/custom-states/:rootStateName", (req, res) => {
+  const { id, rootStateName } = req.params;
+  const sess = getCachedSession(id);
+  if (!sess) return res.status(404).json({ error: "Session not found" });
+
+  try {
+    const decoded = decodeURIComponent(rootStateName);
+    const restored = restoreRootStateInSimulation(sess.state, decoded);
+    persistAndBroadcast(id, req.body?.actor, `Restored Original State: ${restored}`, "");
+    res.json({ session: sess, restoredRoot: restored, activityLog: getActivityLog(id, 60) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

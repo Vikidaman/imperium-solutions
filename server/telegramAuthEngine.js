@@ -319,7 +319,7 @@ export function getRequiredPermissionsForRoute(method, pathname = "", body = nul
   if (/^\/api\/sessions\/[^/]+\/newspaper(\/|$)/.test(pathname)) {
     return ["edit_headlines"];
   }
-  if (/^\/api\/sessions\/[^/]+\/maps(\/|$)/.test(pathname)) {
+  if (/^\/api\/sessions\/[^/]+\/(maps|custom-states)(\/|$)/.test(pathname)) {
     return ["manage_maps"];
   }
   // Fallback for any other state mutation

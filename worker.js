@@ -10,6 +10,9 @@ import {
   updateNewspaperInState,
   upsertCustomMapInState,
   deleteCustomMapInState,
+  splitStateInSimulation,
+  updateCustomStateClustersInSimulation,
+  restoreRootStateInSimulation,
 } from "./server/engine.js";
 import { buildSimplifiedSeed } from "./server/simplifiedSeedConfig.js";
 import {
@@ -862,6 +865,64 @@ export async function handleWorkerRequest(request, env, fetchImpl = fetch) {
             await saveStateToD1(db, sess);
             await logActivity(db, sessionId, authActorName, `Deleted Custom Map: ${targetMapId}`, "");
             return jsonResponse({ session: sess, activityLog: await getActivityLog(db, sessionId, 60) });
+          }
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 400);
+        }
+      }
+
+      if (subAction === "custom-states") {
+        const sess = await getSession(env, request.url, sessionId);
+        if (!sess) return jsonResponse({ error: "Session not found" }, 404);
+        const stateArg = parts[4] ? decodeURIComponent(parts[4]) : null;
+        try {
+          if (request.method === "POST" && stateArg === "split") {
+            lastUserMutationAt = Date.now();
+            const body = await request.json().catch(() => ({}));
+            const out = splitStateInSimulation(sess.state, body, authActorName);
+            await saveStateToD1(db, sess);
+            await logActivity(
+              db,
+              sessionId,
+              authActorName,
+              `Split ${body.parentStateName} into ${out.created[0].name} & ${out.created[1].name}`,
+              `${out.created[0].code} / ${out.created[1].code}`
+            );
+            return jsonResponse({
+              session: sess,
+              created: out.created,
+              customStates: out.customStates,
+              activityLog: await getActivityLog(db, sessionId, 60),
+            });
+          }
+          if (request.method === "PATCH" && stateArg) {
+            lastUserMutationAt = Date.now();
+            const body = await request.json().catch(() => ({}));
+            const updated = updateCustomStateClustersInSimulation(sess.state, stateArg, body, authActorName);
+            await saveStateToD1(db, sess);
+            await logActivity(
+              db,
+              sessionId,
+              authActorName,
+              `Configured Clusters for ${updated.name}`,
+              `${updated.serviceClusters?.length || 0} service, ${updated.resourceBasins?.length || 0} resource`
+            );
+            return jsonResponse({
+              session: sess,
+              customState: updated,
+              activityLog: await getActivityLog(db, sessionId, 60),
+            });
+          }
+          if (request.method === "DELETE" && stateArg) {
+            lastUserMutationAt = Date.now();
+            const restored = restoreRootStateInSimulation(sess.state, stateArg);
+            await saveStateToD1(db, sess);
+            await logActivity(db, sessionId, authActorName, `Restored Original State: ${restored}`, "");
+            return jsonResponse({
+              session: sess,
+              restoredRoot: restored,
+              activityLog: await getActivityLog(db, sessionId, 60),
+            });
           }
         } catch (err) {
           return jsonResponse({ error: err.message }, 400);

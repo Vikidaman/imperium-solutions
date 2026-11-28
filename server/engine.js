@@ -25,6 +25,11 @@ import {
   calculateSuperLinearAgglomeration,
   calculateConsumerServices,
 } from "./servicesProductionEngine.js";
+import {
+  deriveEndowmentsFromClusters,
+  polygonsToSvgPathD,
+  computePolygonsCentroid,
+} from "../src/utils/statePolygonSplitter.js";
 
 export {
   computeGdpForecast,
@@ -1342,14 +1347,40 @@ export function computeElectionSimulation(state = {}) {
   const midtermFatigueWave =
     effectiveFatigue > 25 ? -((effectiveFatigue - 25) * 0.014) : (25 - effectiveFatigue) * 0.008;
 
-  const stateResults = Object.entries(US_STATE_ELECTORAL_DATA).map(([stateName, eMeta]) => {
-    const geo = getUsStateEndowment(stateName) || {};
-    const srv = getUsStateServicesEndowment(stateName) || {};
+  const customStates = Array.isArray(state.customStates) ? state.customStates : [];
+  const replacedRootStates = new Set(customStates.map((cs) => cs.rootStateName).filter(Boolean));
+  const jurisdictions = [
+    ...Object.entries(US_STATE_ELECTORAL_DATA)
+      .filter(([stName]) => !replacedRootStates.has(stName))
+      .map(([stName, eMeta]) => ({ stateName: stName, eMeta })),
+    ...customStates.map((cs) => ({
+      stateName: cs.name,
+      eMeta: {
+        ev: Math.max(1, Number(cs.ev ?? (cs.rootStateName === "District of Columbia" ? 2 : (cs.houseSeats ?? 1) + 2))),
+        houseSeats: Number(cs.houseSeats ?? (cs.rootStateName === "District of Columbia" ? 0 : 1)),
+        lean: Number(cs.lean ?? 0),
+        isCustomState: true,
+        customState: cs,
+      },
+    })),
+  ];
+
+  const totalElectoralVotes = jurisdictions.reduce((s, j) => s + Number(j.eMeta.ev || 0), 0) || 538;
+  const majorityThreshold = Math.floor(totalElectoralVotes / 2) + 1;
+  let totalHouseSeats = 0;
+  let totalSenateSeats = 0;
+
+  const stateResults = jurisdictions.map(({ stateName, eMeta }) => {
+    const cs = eMeta.customState || null;
+    const geo = cs ? cs.geoEndowments || {} : getUsStateEndowment(stateName) || {};
+    const srv = cs ? cs.srvEndowments || {} : getUsStateServicesEndowment(stateName) || {};
     const stemScore = (srv.humanCapitalIndex || 50) / 100;
     const urbanScore = (srv.urbanAgglomerationIndex || 50) / 100;
     const extractiveScore = ((geo.hydrocarbonIndex || 0) + (geo.mineralIndex || 0)) / 200;
     const agriScore = (geo.arableLandIndex || 0) / 100;
-    const fips = STATE_FIPS_BY_NAME[stateName] || "00";
+    const fips = cs ? STATE_FIPS_BY_NAME[cs.rootStateName] || "00" : STATE_FIPS_BY_NAME[stateName] || "00";
+    const stateBasins = cs ? cs.resourceBasins || [] : geo.primaryBasins || [];
+    const stateClusters = cs ? cs.serviceClusters || [] : srv.primaryClusters || [];
 
     const scored = partyProfiles.map((p) => {
       const targetPos = p.leftRightScore;
@@ -1486,12 +1517,15 @@ export function computeElectionSimulation(state = {}) {
     if ((srv.urbanAgglomerationIndex || 0) >= 72) dominantSectors.push("Urban Services");
     if (dominantSectors.length === 0) dominantSectors.push("Regional Commerce & Logistics");
 
-    // Congressional Representation (50 States -> 435 House Seats + 100 Senate Seats; D.C. has 0 voting seats)
+    // Congressional Representation (435 House Seats + 2 Senators per State; D.C. has 0 voting seats)
     let stateHouseSeats = {};
     let stateSenateSeats = {};
     let stateHouseCount = 0;
-    if (stateName !== "District of Columbia") {
-      stateHouseCount = Math.max(1, eMeta.ev - 2);
+    const isDcRoot = (cs?.rootStateName || stateName) === "District of Columbia";
+    if (!isDcRoot) {
+      stateHouseCount = cs ? Math.max(1, Number(eMeta.houseSeats ?? 1)) : Math.max(1, eMeta.ev - 2);
+      totalHouseSeats += stateHouseCount;
+      totalSenateSeats += 2;
       const congScored = partyProfiles.map((p) => {
         const stShare = shares.find((s) => s.name === p.name)?.pct || 1;
         const congWave = p.isIncumbent
@@ -1562,8 +1596,13 @@ export function computeElectionSimulation(state = {}) {
     return {
       stateName,
       fips,
-      code: US_STATES_CATALOG[stateName]?.code || stateName.slice(0, 2).toUpperCase(),
-      region: US_STATES_CATALOG[stateName]?.region || "US",
+      code: cs?.code || US_STATES_CATALOG[stateName]?.code || stateName.slice(0, 2).toUpperCase(),
+      region: cs?.region || US_STATES_CATALOG[stateName]?.region || "US",
+      isCustomState: Boolean(cs),
+      rootStateName: cs?.rootStateName || stateName,
+      svgPathD: cs?.svgPathD || null,
+      centroid: cs?.centroid || null,
+      svgPolygons: cs?.svgPolygons || null,
       ev: eMeta.ev,
       houseSeats: stateHouseCount,
       houseSeatSplit: stateHouseSeats,
@@ -1591,8 +1630,8 @@ export function computeElectionSimulation(state = {}) {
         stateUnemploymentPct,
         dominantSectors: dominantSectors.slice(0, 3),
         federalStateTensionLabel,
-        primaryBasins: geo.primaryBasins || [],
-        primaryClusters: srv.primaryClusters || [],
+        primaryBasins: stateBasins,
+        primaryClusters: stateClusters,
       },
       approvalBreakdown: stateExit.approvalBreakdown,
       demographicPolls: stateExit.demographicPolls,
@@ -1600,9 +1639,14 @@ export function computeElectionSimulation(state = {}) {
   });
 
   const sortedEvStandings = Object.values(electoralTotals).sort((a, b) => b.ev - a.ev || b.pollPct - a.pollPct);
-  const leader = sortedEvStandings[0] || { name: rulingName, ev: 538 };
-  const projectedWinner = leader.ev >= 270 ? leader.name : `${leader.name} (Plurality / Coalition)`;
+  const leader = sortedEvStandings[0] || { name: rulingName, ev: totalElectoralVotes };
+  const projectedWinner = leader.ev >= majorityThreshold ? leader.name : `${leader.name} (Plurality / Coalition)`;
   const battlegrounds = stateResults.filter((s) => s.isBattleground).sort((a, b) => a.margin - b.margin);
+
+  const effectiveHouseTotal = totalHouseSeats || 435;
+  const houseMajority = Math.floor(effectiveHouseTotal / 2) + 1;
+  const effectiveSenateTotal = totalSenateSeats || 100;
+  const senateMajority = Math.floor(effectiveSenateTotal / 2) + 1;
 
   // National Federalism & State Leverage Aggregate Summary
   let evWeightSum = 0;
@@ -1638,28 +1682,28 @@ export function computeElectionSimulation(state = {}) {
   const senateLeader = sortedSenate[0] || { name: rulingName, color: "#3b82f6", seats: 0 };
 
   let legislativeControlLabel = "Divided Congress (Split Chambers)";
-  if (houseLeader.name === rulingName && houseLeader.seats >= 218 && senateLeader.name === rulingName && senateLeader.seats >= 51) {
+  if (houseLeader.name === rulingName && houseLeader.seats >= houseMajority && senateLeader.name === rulingName && senateLeader.seats >= senateMajority) {
     legislativeControlLabel = "Unified Government (White House + Congress)";
-  } else if (houseLeader.name !== rulingName && houseLeader.seats >= 218 && senateLeader.name !== rulingName && senateLeader.seats >= 51) {
+  } else if (houseLeader.name !== rulingName && houseLeader.seats >= houseMajority && senateLeader.name !== rulingName && senateLeader.seats >= senateMajority) {
     legislativeControlLabel = "Unified Opposition Congress";
   }
 
   const congress = {
     house: {
-      totalSeats: 435,
-      majorityThreshold: 218,
+      totalSeats: effectiveHouseTotal,
+      majorityThreshold: houseMajority,
       standings: sortedHouse,
       leaderParty: houseLeader.name,
       leaderColor: houseLeader.color,
-      isMajority: houseLeader.seats >= 218,
+      isMajority: houseLeader.seats >= houseMajority,
     },
     senate: {
-      totalSeats: 100,
-      majorityThreshold: 51,
+      totalSeats: effectiveSenateTotal,
+      majorityThreshold: senateMajority,
       standings: sortedSenate,
       leaderParty: senateLeader.name,
       leaderColor: senateLeader.color,
-      isMajority: senateLeader.seats >= 51,
+      isMajority: senateLeader.seats >= senateMajority,
     },
     legislativeControlLabel,
     midtermFatiguePenaltyPts: Number((midtermFatigueWave * 100).toFixed(1)),
@@ -1720,8 +1764,8 @@ export function computeElectionSimulation(state = {}) {
     govCompositePct: Number(govCompositePct.toFixed(1)),
     corruptionIndex: corruptionIdx,
     projectedWinner,
-    majorityThreshold: 270,
-    totalElectoralVotes: 538,
+    majorityThreshold,
+    totalElectoralVotes,
     electoralStandings: sortedEvStandings,
     nationalPolls,
     approvalBreakdown: nationalExit.approvalBreakdown,
@@ -2086,6 +2130,9 @@ export function ensureUsaState(state) {
 
   if (!Array.isArray(state.customMaps)) {
     state.customMaps = [];
+  }
+  if (!Array.isArray(state.customStates)) {
+    state.customStates = [];
   }
 }
 
@@ -3685,6 +3732,10 @@ export function executeSimulatedElectionInState(
       stateName: st.stateName,
       code: st.code,
       region: st.region,
+      isCustomState: Boolean(st.isCustomState),
+      rootStateName: st.rootStateName || st.stateName,
+      svgPathD: st.svgPathD || null,
+      centroid: st.centroid || null,
       ev: st.ev,
       houseSeats: st.houseSeats,
       houseSeatSplit: st.houseSeatSplit,
@@ -4395,4 +4446,322 @@ export function deleteCustomMapInState(state, mapId) {
   }
   evaluateSimulation(state);
   return true;
+}
+
+function resolveSplitParentInfo(state, parentStateName) {
+  const existingCustom = (state.customStates || []).find(
+    (cs) => cs.name === parentStateName || cs.id === parentStateName
+  );
+  if (existingCustom) {
+    return {
+      isCustomParent: true,
+      parentCustomObj: existingCustom,
+      rootStateName: existingCustom.rootStateName || existingCustom.name,
+      region: existingCustom.region,
+      gdpShare: Number(existingCustom.gdpShare || 0.02),
+      popShare: Number(existingCustom.popShare || 0.02),
+      houseSeats: Number(existingCustom.houseSeats ?? 1),
+      ev: Number(existingCustom.ev ?? 3),
+      lean: Number(existingCustom.lean ?? 0),
+      parentGeo: existingCustom.geoEndowments || {},
+      parentSrv: existingCustom.srvEndowments || {},
+    };
+  }
+
+  const catMeta = US_STATES_CATALOG[parentStateName];
+  const elecMeta = US_STATE_ELECTORAL_DATA[parentStateName];
+  if (!catMeta || !elecMeta || catMeta.status === "TERRITORY") {
+    throw new Error(`State "${parentStateName}" cannot be split.`);
+  }
+  const geo = getUsStateEndowment(parentStateName) || {};
+  const srv = getUsStateServicesEndowment(parentStateName) || {};
+  const isDc = parentStateName === "District of Columbia";
+  return {
+    isCustomParent: false,
+    parentCustomObj: null,
+    rootStateName: parentStateName,
+    region: catMeta.region,
+    gdpShare: Number(catMeta.gdpShare || 0.02),
+    popShare: Number(catMeta.popShare || 0.02),
+    houseSeats: isDc ? 0 : Math.max(1, Number(elecMeta.ev || 3) - 2),
+    ev: Number(elecMeta.ev || 3),
+    lean: Number(elecMeta.lean || 0),
+    parentGeo: geo,
+    parentSrv: srv,
+  };
+}
+
+function buildCustomSplitStateRecord(childInput, derived, shareFrac, parentInfo, isDcRoot, actor) {
+  const name = String(childInput.name || "").trim();
+  const code = String(childInput.code || name.replace(/[^A-Za-z]/g, "").slice(0, 3) || "CS")
+    .trim()
+    .toUpperCase()
+    .slice(0, 4);
+  const svgPolygons = Array.isArray(childInput.svgPolygons) ? childInput.svgPolygons : [];
+  const svgPathD = childInput.svgPathD || polygonsToSvgPathD(svgPolygons);
+  const centroid = childInput.centroid || computePolygonsCentroid(svgPolygons);
+  const areaShare = Math.max(0.05, Math.min(0.95, Number(childInput.areaShare ?? 0.5)));
+  const houseSeats = isDcRoot
+    ? 0
+    : Math.max(1, Number(childInput.houseSeats ?? Math.round(parentInfo.houseSeats * shareFrac)));
+  const ev = isDcRoot ? Math.max(1, Math.round(parentInfo.ev * shareFrac)) : houseSeats + 2;
+
+  const baseGdpShare = Number(
+    childInput.gdpShare ?? Math.max(0.0005, Number((parentInfo.gdpShare * shareFrac).toFixed(5)))
+  );
+  const basePopShare = Number(
+    childInput.popShare ?? Math.max(0.0005, Number((parentInfo.popShare * (0.4 * areaShare + 0.6 * shareFrac)).toFixed(5)))
+  );
+  const lean =
+    childInput.lean !== undefined && childInput.lean !== null
+      ? Number(childInput.lean)
+      : Number(Math.max(-0.85, Math.min(0.85, parentInfo.lean + derived.leanDelta)).toFixed(3));
+
+  const clusters = (childInput.serviceClusters || []).map((c, i) => ({
+    ...c,
+    id: c.id || `csrv_${Date.now().toString(36)}_${i}`,
+    intensity: Math.max(10, Math.min(200, Number(c.intensity ?? 100))),
+  }));
+  const basins = (childInput.resourceBasins || []).map((b, i) => ({
+    ...b,
+    id: b.id || `cbas_${Date.now().toString(36)}_${i}`,
+    intensity: Math.max(10, Math.min(200, Number(b.intensity ?? 100))),
+  }));
+
+  const roleSummary =
+    String(childInput.role || "").trim() ||
+    [...clusters.slice(0, 2).map((c) => c.name), ...basins.slice(0, 2).map((b) => b.name)]
+      .filter(Boolean)
+      .join(" & ") ||
+    `${parentInfo.rootStateName} Sovereign Subdivision`;
+
+  return {
+    id:
+      childInput.id ||
+      `cstate_${code.toLowerCase()}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    name,
+    code,
+    capital: String(childInput.capital || clusters[0]?.name || `${name} City`).trim(),
+    region: String(childInput.region || parentInfo.region || "Custom Territory"),
+    role: roleSummary,
+    rootStateName: parentInfo.rootStateName,
+    parentStateName: parentInfo.isCustomParent ? parentInfo.parentCustomObj.name : parentInfo.rootStateName,
+    svgPolygons,
+    svgPathD,
+    centroid,
+    areaShare,
+    gdpShare: baseGdpShare,
+    popShare: basePopShare,
+    baselineGdpShare: baseGdpShare,
+    baselineClusterSum: Math.max(20, derived.clusterScoreSum),
+    houseSeats,
+    ev,
+    lean,
+    serviceClusters: clusters,
+    resourceBasins: basins,
+    geoEndowments: derived.geoEndowments,
+    srvEndowments: derived.srvEndowments,
+    parentGeoAnchor: {
+      hydrocarbonIndex: Number(parentInfo.parentGeo.hydrocarbonIndex || 0),
+      mineralIndex: Number(parentInfo.parentGeo.mineralIndex || 0),
+      arableLandIndex: Number(parentInfo.parentGeo.arableLandIndex || 0),
+      logisticsWaterwayIndex: Number(parentInfo.parentGeo.logisticsWaterwayIndex || 0),
+    },
+    parentSrvAnchor: {
+      humanCapitalIndex: Number(parentInfo.parentSrv.humanCapitalIndex || 55),
+      urbanAgglomerationIndex: Number(parentInfo.parentSrv.urbanAgglomerationIndex || 55),
+      financialDepthIndex: Number(parentInfo.parentSrv.financialDepthIndex || 50),
+      digitalConnectivityIndex: Number(parentInfo.parentSrv.digitalConnectivityIndex || 55),
+      consumerAmenityIndex: Number(parentInfo.parentSrv.consumerAmenityIndex || 55),
+    },
+    createdBy: actor || "Cartographer",
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Splits a canonical or custom US state into two independently configured custom states.
+ */
+export function splitStateInSimulation(state, payload = {}, actor = "Cartographer") {
+  ensureUsaState(state);
+  const { parentStateName, childA, childB } = payload || {};
+  if (!parentStateName || !childA || !childB) {
+    throw new Error("parentStateName, childA, and childB are required.");
+  }
+  const nameA = String(childA.name || "").trim();
+  const nameB = String(childB.name || "").trim();
+  if (!nameA || !nameB || nameA.toLowerCase() === nameB.toLowerCase()) {
+    throw new Error("Both split states must have distinct non-empty names.");
+  }
+  if (!Array.isArray(childA.svgPolygons) || childA.svgPolygons.length === 0 || !Array.isArray(childB.svgPolygons) || childB.svgPolygons.length === 0) {
+    throw new Error("Split border geometry (svgPolygons) is required for both states.");
+  }
+
+  const parentInfo = resolveSplitParentInfo(state, parentStateName);
+  const activeNames = new Set(
+    [
+      ...Object.keys(US_STATES_CATALOG).filter(
+        (n) => US_STATES_CATALOG[n].status !== "TERRITORY" && n !== parentInfo.rootStateName
+      ),
+      ...(state.customStates || [])
+        .filter((cs) => cs.name !== parentStateName)
+        .map((cs) => cs.name),
+    ].map((n) => n.toLowerCase())
+  );
+  if (activeNames.has(nameA.toLowerCase()) || activeNames.has(nameB.toLowerCase())) {
+    throw new Error("A state with one of those names already exists on the map.");
+  }
+
+  const areaA = Math.max(0.05, Math.min(0.95, Number(childA.areaShare ?? 0.5)));
+  const areaB = Math.max(0.05, Math.min(0.95, Number(childB.areaShare ?? 1 - areaA)));
+  const derivedA = deriveEndowmentsFromClusters({
+    serviceClusters: childA.serviceClusters || [],
+    resourceBasins: childA.resourceBasins || [],
+    parentGeo: parentInfo.parentGeo,
+    parentSrv: parentInfo.parentSrv,
+    areaShare: areaA,
+  });
+  const derivedB = deriveEndowmentsFromClusters({
+    serviceClusters: childB.serviceClusters || [],
+    resourceBasins: childB.resourceBasins || [],
+    parentGeo: parentInfo.parentGeo,
+    parentSrv: parentInfo.parentSrv,
+    areaShare: areaB,
+  });
+
+  // Combine territorial area (35%) and geographically awarded cluster strength (65%) to split output
+  const rawWeightA = 0.35 * areaA + 0.65 * (derivedA.clusterScoreSum / Math.max(1, derivedA.clusterScoreSum + derivedB.clusterScoreSum));
+  const rawWeightB = 0.35 * areaB + 0.65 * (derivedB.clusterScoreSum / Math.max(1, derivedA.clusterScoreSum + derivedB.clusterScoreSum));
+  const totalW = Math.max(1e-6, rawWeightA + rawWeightB);
+  const shareA = rawWeightA / totalW;
+  const shareB = rawWeightB / totalW;
+
+  const isDcRoot = parentInfo.rootStateName === "District of Columbia";
+  let seatsA = isDcRoot ? 0 : Math.max(1, Math.round(parentInfo.houseSeats * shareA));
+  let seatsB = isDcRoot ? 0 : Math.max(1, parentInfo.houseSeats - seatsA);
+  if (!isDcRoot && parentInfo.houseSeats >= 2 && seatsA + seatsB !== parentInfo.houseSeats) {
+    seatsB = Math.max(1, parentInfo.houseSeats - seatsA);
+  }
+
+  const stateAObj = buildCustomSplitStateRecord(
+    { ...childA, houseSeats: seatsA },
+    derivedA,
+    shareA,
+    parentInfo,
+    isDcRoot,
+    actor
+  );
+  const stateBObj = buildCustomSplitStateRecord(
+    { ...childB, houseSeats: seatsB },
+    derivedB,
+    shareB,
+    parentInfo,
+    isDcRoot,
+    actor
+  );
+
+  let nextList = Array.isArray(state.customStates) ? [...state.customStates] : [];
+  if (parentInfo.isCustomParent) {
+    nextList = nextList.filter((cs) => cs.id !== parentInfo.parentCustomObj.id && cs.name !== parentStateName);
+  }
+  nextList.push(stateAObj, stateBObj);
+  state.customStates = nextList;
+
+  if (state.territoryMap) {
+    if (parentInfo.isCustomParent) delete state.territoryMap[parentStateName];
+    state.territoryMap[stateAObj.name] = "usa";
+    state.territoryMap[stateBObj.name] = "usa";
+  }
+
+  evaluateSimulation(state);
+  return { created: [stateAObj, stateBObj], customStates: state.customStates };
+}
+
+/**
+ * Updates configured clusters, basins, or political/economic traits on an existing custom split state.
+ */
+export function updateCustomStateClustersInSimulation(state, stateKey, payload = {}, actor = "Cartographer") {
+  ensureUsaState(state);
+  const list = Array.isArray(state.customStates) ? [...state.customStates] : [];
+  const idx = list.findIndex((cs) => cs.id === stateKey || cs.name === stateKey);
+  if (idx < 0) {
+    throw new Error(`Custom state "${stateKey}" not found.`);
+  }
+  const curr = { ...list[idx] };
+  const oldName = curr.name;
+
+  if (payload.name !== undefined && String(payload.name).trim()) {
+    curr.name = String(payload.name).trim();
+  }
+  if (payload.code !== undefined && String(payload.code).trim()) {
+    curr.code = String(payload.code).trim().toUpperCase().slice(0, 4);
+  }
+  if (payload.capital !== undefined && String(payload.capital).trim()) {
+    curr.capital = String(payload.capital).trim();
+  }
+  if (payload.role !== undefined && String(payload.role).trim()) {
+    curr.role = String(payload.role).trim();
+  }
+  if (payload.lean !== undefined && Number.isFinite(Number(payload.lean))) {
+    curr.lean = Number(Math.max(-0.85, Math.min(0.85, Number(payload.lean))).toFixed(3));
+  }
+  if (Array.isArray(payload.serviceClusters)) {
+    curr.serviceClusters = payload.serviceClusters.map((c, i) => ({
+      ...c,
+      id: c.id || `csrv_${Date.now().toString(36)}_${i}`,
+      intensity: Math.max(10, Math.min(200, Number(c.intensity ?? 100))),
+    }));
+  }
+  if (Array.isArray(payload.resourceBasins)) {
+    curr.resourceBasins = payload.resourceBasins.map((b, i) => ({
+      ...b,
+      id: b.id || `cbas_${Date.now().toString(36)}_${i}`,
+      intensity: Math.max(10, Math.min(200, Number(b.intensity ?? 100))),
+    }));
+  }
+
+  const derived = deriveEndowmentsFromClusters({
+    serviceClusters: curr.serviceClusters || [],
+    resourceBasins: curr.resourceBasins || [],
+    parentGeo: curr.parentGeoAnchor || curr.geoEndowments || {},
+    parentSrv: curr.parentSrvAnchor || curr.srvEndowments || {},
+    areaShare: Number(curr.areaShare ?? 0.5),
+  });
+
+  curr.geoEndowments = derived.geoEndowments;
+  curr.srvEndowments = derived.srvEndowments;
+  const baselineSum = Math.max(20, Number(curr.baselineClusterSum || 100));
+  const baselineGdp = Number(curr.baselineGdpShare || curr.gdpShare || 0.01);
+  const intensityScale = Math.max(0.55, Math.min(1.65, 0.55 + 0.45 * (derived.clusterScoreSum / baselineSum)));
+  curr.gdpShare = Number((baselineGdp * intensityScale).toFixed(5));
+  curr.updatedBy = actor || "Cartographer";
+  curr.updatedAt = new Date().toISOString();
+
+  list[idx] = curr;
+  state.customStates = list;
+
+  if (state.territoryMap) {
+    if (oldName !== curr.name) delete state.territoryMap[oldName];
+    state.territoryMap[curr.name] = "usa";
+  }
+
+  evaluateSimulation(state);
+  return curr;
+}
+
+/**
+ * Removes all split custom states belonging to a root US state, restoring its original canonical boundaries.
+ */
+export function restoreRootStateInSimulation(state, targetKey) {
+  ensureUsaState(state);
+  const list = Array.isArray(state.customStates) ? state.customStates : [];
+  const matched = list.find((cs) => cs.rootStateName === targetKey || cs.id === targetKey || cs.name === targetKey);
+  const rootToRestore = matched ? matched.rootStateName : targetKey;
+  const before = list.length;
+  state.customStates = list.filter((cs) => cs.rootStateName !== rootToRestore);
+  if (state.customStates.length === before) {
+    throw new Error(`No split custom states found for "${targetKey}".`);
+  }
+  evaluateSimulation(state);
+  return rootToRestore;
 }

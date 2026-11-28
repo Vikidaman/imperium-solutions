@@ -13,31 +13,39 @@ import {
   ArrowUpRight,
   Pickaxe,
   Cpu,
+  BookOpen,
+  Scissors,
+  Undo2,
 } from "lucide-react";
 import {
   PRELOADED_MAPS_CATALOG,
   MAP_METRIC_BY_ID,
   buildStateMetricsLookup,
   evaluateStateMapLayer,
+  getEffectiveMapMarkers,
 } from "../data/preloadedMapsCatalog";
-import { ALL_US_RESOURCE_MARKERS } from "../data/usGeographicEndowments";
-import { ALL_US_SERVICE_CLUSTERS } from "../data/usServicesEndowments";
+import { US_STATES_CATALOG } from "../data/usStatesData";
 import { STATE_FIPS_BY_NAME } from "../../server/simplifiedSeedConfig";
 import {
   NORTHEAST_CALLOUT_CODES,
   US_COUNTIES_GEO,
-  getProjectedUsStateFeatures,
+  getEffectiveProjectedStateFeatures,
   projectGeoPointForState,
 } from "../utils/usMapProjection";
+import { pointInRings } from "../utils/statePolygonSplitter";
 import MapCreatorDrawer from "./MapCreatorDrawer";
+import MapCreatorTutorialModal from "./MapCreatorTutorialModal";
+import StateBorderSplitterModal from "./StateBorderSplitterModal";
 
 function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
-  const fips = STATE_FIPS_BY_NAME[stateName] || "";
+  const customState = stateMetric?.customState || null;
+  const rootStateName = stateMetric?.rootStateName || stateName;
+  const fips = STATE_FIPS_BY_NAME[rootStateName] || "";
   const [hoveredCountyId, setHoveredCountyId] = useState(null);
 
   const countyModel = useMemo(() => {
     if (!fips) return { paths: [] };
-    const feats = US_COUNTIES_GEO.features.filter((f) =>
+    let feats = US_COUNTIES_GEO.features.filter((f) =>
       String(f.id || "").padStart(5, "0").startsWith(fips)
     );
     if (feats.length === 0) return { paths: [] };
@@ -53,6 +61,32 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
         }
       }
     };
+
+    const getFeatCenterLonLat = (feat) => {
+      let sLon = 0;
+      let sLat = 0;
+      let cnt = 0;
+      iterateRings(feat.geometry, (ring) => {
+        for (const [rawLon, lat] of ring) {
+          sLon += normLon(rawLon);
+          sLat += lat;
+          cnt++;
+        }
+      });
+      return cnt ? [sLon / cnt, sLat / cnt] : [0, 0];
+    };
+
+    // If inspecting a custom split state, filter counties inside its drawn border polygons
+    if (customState?.svgPolygons?.length > 0) {
+      const insideFeats = feats.filter((feat) => {
+        const [cLon, cLat] = getFeatCenterLonLat(feat);
+        const svgPt = projectGeoPointForState(cLon, cLat, rootStateName);
+        return pointInRings(svgPt, customState.svgPolygons);
+      });
+      if (insideFeats.length > 0) {
+        feats = insideFeats;
+      }
+    }
 
     let minLon = Infinity;
     let maxLon = -Infinity;
@@ -86,8 +120,8 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
       return [offX + (lon - minLon) * cosLat * scale, offY + (maxLat - lat) * scale];
     };
 
-    const clusters = ALL_US_SERVICE_CLUSTERS.filter((c) => c.state === stateName);
-    const basins = ALL_US_RESOURCE_MARKERS.filter((b) => b.state === stateName);
+    const clusters = stateMetric?.elec?.federalism?.primaryClusters || stateMetric?.serviceClusters || [];
+    const basins = stateMetric?.elec?.federalism?.primaryBasins || stateMetric?.resourceBasins || [];
     const elec = stateMetric?.elec;
     const shares = elec?.shares || [];
     const runnerColor = shares[1]?.color || "#64748b";
@@ -119,7 +153,7 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
       for (const cl of clusters) {
         if (!Array.isArray(cl.coords)) continue;
         const dist = Math.hypot(cLon - normLon(cl.coords[0]), cLat - cl.coords[1]);
-        metroPull += Math.exp(-(dist * dist) / 0.85);
+        metroPull += Math.exp(-(dist * dist) / 0.85) * ((cl.intensity ?? 100) / 100);
         if (dist < bestMetroDist) {
           bestMetroDist = dist;
           nearestHub = cl.name;
@@ -132,7 +166,7 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
       for (const b of basins) {
         if (!Array.isArray(b.coords)) continue;
         const dist = Math.hypot(cLon - normLon(b.coords[0]), cLat - cl.coords[1]);
-        resourcePull += Math.exp(-(dist * dist) / 1.15);
+        resourcePull += Math.exp(-(dist * dist) / 1.15) * ((b.intensity ?? 100) / 100);
         if (dist < bestBasinDist) {
           bestBasinDist = dist;
           nearestBasin = b.name;
@@ -168,7 +202,7 @@ function CountyDrilldownSvg({ stateName, stateMetric, activeMap, stateColor }) {
     });
 
     return { paths };
-  }, [fips, stateName, stateMetric, activeMap, stateColor]);
+  }, [fips, rootStateName, customState, stateName, stateMetric, activeMap, stateColor]);
 
   const hovered = countyModel.paths.find((p) => p.id === hoveredCountyId) || null;
 
@@ -213,6 +247,10 @@ export default function UnifiedUsAtlas({
   canManageMaps = false,
   onSaveCustomMap,
   onDeleteCustomMap,
+  onSplitState,
+  onUpdateCustomState,
+  onRestoreRootState,
+  splitterRequest = null,
   compactMode = false,
   onOpenFullAtlas,
 }) {
@@ -234,12 +272,28 @@ export default function UnifiedUsAtlas({
     value: 85,
   });
   const [savingCustomMap, setSavingCustomMap] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [splitterModal, setSplitterModal] = useState({
+    open: false,
+    mode: "split",
+    stateName: selectedStateName || "California",
+  });
 
   useEffect(() => {
     if (initialMapId) {
       setSelectedMapId(initialMapId);
     }
   }, [initialMapId]);
+
+  useEffect(() => {
+    if (splitterRequest && splitterRequest.seq) {
+      setSplitterModal({
+        open: true,
+        mode: splitterRequest.mode || "split",
+        stateName: splitterRequest.stateName || selectedStateName || "California",
+      });
+    }
+  }, [splitterRequest, selectedStateName]);
 
   const customMaps = useMemo(() => {
     const raw = Array.isArray(state?.customMaps) ? state.customMaps : [];
@@ -272,7 +326,8 @@ export default function UnifiedUsAtlas({
   }, [activeMap?.id, creatorDraft]);
 
   const stateMetricsLookup = useMemo(() => buildStateMetricsLookup(state), [state]);
-  const stateFeatures = useMemo(() => getProjectedUsStateFeatures(), []);
+  const stateFeatures = useMemo(() => getEffectiveProjectedStateFeatures(state), [state]);
+  const effectiveMarkers = useMemo(() => getEffectiveMapMarkers(state), [state]);
 
   const layerResult = useMemo(
     () =>
@@ -284,7 +339,13 @@ export default function UnifiedUsAtlas({
     [activeMap, stateMetricsLookup, highlightTossups, creatorDraft, subMetricKey, federalismSubMode]
   );
 
-  const inspectedStateName = hoveredState || selectedStateName || "California";
+  const fallbackFirstState = stateFeatures[0]?.name || "California";
+  const resolvedSelectedState = stateMetricsLookup.has(selectedStateName)
+    ? selectedStateName
+    : fallbackFirstState;
+  const inspectedStateName =
+    hoveredState && stateMetricsLookup.has(hoveredState) ? hoveredState : resolvedSelectedState;
+  const selectedMetric = stateMetricsLookup.get(resolvedSelectedState);
   const inspectedMetric = stateMetricsLookup.get(inspectedStateName);
   const inspectedVisual = layerResult.byState[inspectedStateName];
   const electoralStandings = state?.electionForecast?.electoralStandings || [];
@@ -304,13 +365,18 @@ export default function UnifiedUsAtlas({
     onSelectState?.(stName);
   };
 
-  const openNewMapCreator = () => {
-    setPaintBrush({ active: false, color: "#06b6d4", label: "Strategic Bloc", value: 85 });
+  const openNewMapCreator = (initialDataMode = "weighted_formula") => {
+    setPaintBrush({
+      active: initialDataMode === "manual_paint",
+      color: "#06b6d4",
+      label: "Strategic Bloc",
+      value: 85,
+    });
     setCreatorDraft({
       kind: "custom",
       title: "",
       subtitle: "",
-      dataMode: "weighted_formula",
+      dataMode: initialDataMode,
       metricKey: "geoComposite",
       formulaWeights: { hydrocarbonIndex: 50, humanCapitalIndex: 50 },
       colorPalette: "cyan_violet",
@@ -350,6 +416,19 @@ export default function UnifiedUsAtlas({
     }
   };
 
+  const handleTutorialAction = (actionId, targetState) => {
+    const st = stateMetricsLookup.has(targetState) ? targetState : resolvedSelectedState;
+    if (actionId === "toggle_counties") {
+      setCountyViewOpen(true);
+    } else if (actionId === "open_creator_weighted") {
+      openNewMapCreator("weighted_formula");
+    } else if (actionId === "open_creator_paint") {
+      openNewMapCreator("manual_paint");
+    } else if (actionId === "open_splitter") {
+      setSplitterModal({ open: true, mode: "split", stateName: st });
+    }
+  };
+
   const effectiveResPins = creatorDraft
     ? Boolean(creatorDraft.overlays?.resourceBasins)
     : showResourcePins;
@@ -357,7 +436,6 @@ export default function UnifiedUsAtlas({
     ? Boolean(creatorDraft.overlays?.serviceClusters)
     : showServicePins;
 
-  // Dynamic zoom viewBox centered around the SVG canvas
   const viewBoxStr = useMemo(() => {
     if (zoomLevel <= 1.01) return "0 0 940 560";
     const w = 940 / zoomLevel;
@@ -368,17 +446,21 @@ export default function UnifiedUsAtlas({
   }, [zoomLevel]);
 
   const calloutItems = useMemo(() => {
-    return NORTHEAST_CALLOUT_CODES.map((code) => {
-      for (const m of stateMetricsLookup.values()) {
-        if (m.code === code) return m;
+    const out = [];
+    for (const m of stateMetricsLookup.values()) {
+      const rootCode = US_STATES_CATALOG[m.rootStateName || m.stateName]?.code || m.code;
+      if (NORTHEAST_CALLOUT_CODES.includes(rootCode)) {
+        out.push(m);
       }
-      return null;
-    }).filter(Boolean);
+    }
+    return out;
   }, [stateMetricsLookup]);
+
+  const customStatesList = Array.isArray(state?.customStates) ? state.customStates : [];
 
   return (
     <div className="space-y-3">
-      {/* Map Switcher & Map Creator Action Bar */}
+      {/* Map Switcher, Tutorial & Map Creator Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {allAvailableMaps.map((m) => {
@@ -407,9 +489,35 @@ export default function UnifiedUsAtlas({
           })}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!compactMode && (
+            <button
+              type="button"
+              onClick={() => setTutorialOpen(true)}
+              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              title="Learn how to use Pre-Loaded Maps, Map Creator Studio, and State Border Splitting"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+              Tutorial
+            </button>
+          )}
           {canManageMaps && !compactMode && (
             <>
+              <button
+                type="button"
+                onClick={() =>
+                  setSplitterModal({
+                    open: true,
+                    mode: "split",
+                    stateName: resolvedSelectedState,
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                title={`Draw physical border inside ${resolvedSelectedState} to split it & configure clusters`}
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                Split {selectedMetric?.code || "State"}
+              </button>
               {activeMap?.kind === "custom" && !creatorDraft && (
                 <button
                   type="button"
@@ -421,7 +529,7 @@ export default function UnifiedUsAtlas({
               )}
               <button
                 type="button"
-                onClick={openNewMapCreator}
+                onClick={() => openNewMapCreator("weighted_formula")}
                 className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/45 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Create Map
@@ -447,7 +555,15 @@ export default function UnifiedUsAtlas({
           onDraftChange={setCreatorDraft}
           paintBrush={paintBrush}
           onPaintBrushChange={setPaintBrush}
-          selectedStateName={selectedStateName}
+          selectedStateName={resolvedSelectedState}
+          onOpenTutorial={() => setTutorialOpen(true)}
+          onOpenStateSplitter={(stName, modeArg) =>
+            setSplitterModal({
+              open: true,
+              mode: modeArg || "split",
+              stateName: stName || resolvedSelectedState,
+            })
+          }
           onSave={handleSaveDraft}
           onDelete={handleDeleteCustom}
           onCancel={() => {
@@ -458,7 +574,7 @@ export default function UnifiedUsAtlas({
         />
       )}
 
-      {/* Map Sub-Controls, Electoral Standing Bar & Vector Zoom Controls */}
+      {/* Map Sub-Controls, Custom Split State Quick Bar & Zoom Controls */}
       {!compactMode && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/75 border border-slate-800/90 rounded-xl px-3 py-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-2">
@@ -561,8 +677,45 @@ export default function UnifiedUsAtlas({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {selectedStateName && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canManageMaps && selectedMetric?.isCustomState && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSplitterModal({
+                      open: true,
+                      mode: "edit_clusters",
+                      stateName: resolvedSelectedState,
+                    })
+                  }
+                  className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Cpu className="w-3 h-3" /> Configure Clusters
+                </button>
+                {onRestoreRootState && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Restore original "${selectedMetric.rootStateName}" boundaries and remove all split subdivisions for it?`
+                        )
+                      ) {
+                        onRestoreRootState(selectedMetric.rootStateName).then(() => {
+                          onSelectState?.(selectedMetric.rootStateName);
+                        });
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Undo2 className="w-3 h-3" /> Restore {selectedMetric.rootStateName}
+                  </button>
+                )}
+              </>
+            )}
+
+            {resolvedSelectedState && (
               <button
                 type="button"
                 onClick={() => setCountyViewOpen((v) => !v)}
@@ -573,7 +726,9 @@ export default function UnifiedUsAtlas({
                 }`}
               >
                 <Globe2 className="w-3 h-3" />
-                {countyViewOpen ? `Exit ${selectedStateName} Counties` : `Counties (${selectedStateName})`}
+                {countyViewOpen
+                  ? `Exit ${resolvedSelectedState} Counties`
+                  : `Counties (${resolvedSelectedState})`}
               </button>
             )}
             <button
@@ -618,12 +773,12 @@ export default function UnifiedUsAtlas({
       )}
 
       {/* Main Vector SVG Canvas OR County Impression Drilldown */}
-      {countyViewOpen && selectedStateName && !compactMode ? (
+      {countyViewOpen && resolvedSelectedState && !compactMode ? (
         <CountyDrilldownSvg
-          stateName={selectedStateName}
-          stateMetric={stateMetricsLookup.get(selectedStateName)}
+          stateName={resolvedSelectedState}
+          stateMetric={selectedMetric}
           activeMap={activeMap}
-          stateColor={layerResult.byState[selectedStateName]?.fill}
+          stateColor={layerResult.byState[resolvedSelectedState]?.fill}
         />
       ) : (
         <div className="relative bg-[#09101d] border border-slate-800/90 rounded-xl p-2.5 overflow-hidden">
@@ -634,6 +789,11 @@ export default function UnifiedUsAtlas({
               <span>
                 {inspectedStateName} ({inspectedMetric?.code || "--"}):
               </span>
+              {inspectedMetric?.isCustomState && (
+                <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/35 text-[9px] uppercase font-bold">
+                  Split
+                </span>
+              )}
               <span className="text-cyan-300 font-mono">
                 {inspectedVisual?.subLabel || inspectedMetric?.role || ""}
               </span>
@@ -669,7 +829,7 @@ export default function UnifiedUsAtlas({
               strokeWidth="1"
             />
             <text x="34" y="418" fill="#64748b" fontSize="10" fontWeight="700">
-              ALASKA ({layerResult.byState["Alaska"]?.formattedValue || "AK"})
+              ALASKA {layerResult.byState["Alaska"] ? `(${layerResult.byState["Alaska"].formattedValue})` : ""}
             </text>
 
             <rect
@@ -683,10 +843,10 @@ export default function UnifiedUsAtlas({
               strokeWidth="1"
             />
             <text x="230" y="465" fill="#64748b" fontSize="10" fontWeight="700">
-              HAWAII ({layerResult.byState["Hawaii"]?.formattedValue || "HI"})
+              HAWAII {layerResult.byState["Hawaii"] ? `(${layerResult.byState["Hawaii"].formattedValue})` : ""}
             </text>
 
-            {/* 50 State + DC Paths */}
+            {/* Canonical + Split Custom State Paths */}
             {stateFeatures.map((sf) => {
               const vis = layerResult.byState[sf.name];
               const isSelected = inspectedStateName === sf.name;
@@ -696,8 +856,9 @@ export default function UnifiedUsAtlas({
                   d={sf.d}
                   fill={vis?.fill || "#1e293b"}
                   fillOpacity={vis?.fillOpacity ?? 0.7}
-                  stroke={isSelected ? "#ffffff" : "#090d16"}
-                  strokeWidth={isSelected ? 2.1 : 0.9}
+                  stroke={isSelected ? "#ffffff" : sf.isCustom ? "#e2e8f0" : "#090d16"}
+                  strokeWidth={isSelected ? 2.1 : sf.isCustom ? 1.2 : 0.9}
+                  strokeDasharray={sf.isCustom && !isSelected ? "3 1.5" : undefined}
                   className="cursor-pointer transition-opacity hover:brightness-125"
                   onMouseEnter={() => setHoveredState(sf.name)}
                   onMouseLeave={() => setHoveredState(null)}
@@ -714,14 +875,16 @@ export default function UnifiedUsAtlas({
             {activeMap?.showLabels !== "none" &&
               stateFeatures.map((sf) => {
                 const m = stateMetricsLookup.get(sf.name);
-                if (!m || NORTHEAST_CALLOUT_CODES.includes(m.code)) return null;
+                if (!m) return null;
+                const rootCode = US_STATES_CATALOG[m.rootStateName || sf.name]?.code || m.code;
+                if (NORTHEAST_CALLOUT_CODES.includes(rootCode)) return null;
                 const vis = layerResult.byState[sf.name];
                 const [cx, cy] = sf.centroid;
                 if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
                 const showVal = activeMap?.showLabels !== "code_only" && !compactMode;
                 return (
                   <g
-                    key={`lbl-${m.code}`}
+                    key={`lbl-${m.code}-${sf.name}`}
                     className="pointer-events-none"
                     transform={`translate(${cx}, ${cy})`}
                   >
@@ -754,8 +917,15 @@ export default function UnifiedUsAtlas({
             {/* Natural Resource Basin Overlay Pins */}
             {effectiveResPins &&
               !compactMode &&
-              ALL_US_RESOURCE_MARKERS.map((marker, idx) => {
-                const [px, py] = projectGeoPointForState(marker.coords[0], marker.coords[1], marker.state);
+              effectiveMarkers.resourceMarkers.map((marker, idx) => {
+                const [px, py] =
+                  Array.isArray(marker.svgPt) && marker.svgPt.length === 2
+                    ? marker.svgPt
+                    : projectGeoPointForState(
+                        marker.coords[0],
+                        marker.coords[1],
+                        marker.rootStateName || marker.state
+                      );
                 if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
                 const pinColor =
                   marker.type === "oil_gas"
@@ -768,13 +938,13 @@ export default function UnifiedUsAtlas({
                 return (
                   <g
                     key={`res-${marker.stateCode}-${idx}`}
-                    transform={`translate(${px.toFixed(1)}, ${py.toFixed(1)})`}
+                    transform={`translate(${Number(px).toFixed(1)}, ${Number(py).toFixed(1)})`}
                     className="cursor-pointer"
                     onClick={() => handleStateClick(marker.state)}
                   >
                     <circle r="4.2" fill={pinColor} stroke="#020617" strokeWidth="1.2" />
                     <title>
-                      {marker.name} ({marker.state}) — {marker.desc}
+                      {marker.name} ({marker.state}, {marker.intensity ?? 100}%) — {marker.desc || marker.type}
                     </title>
                   </g>
                 );
@@ -783,8 +953,15 @@ export default function UnifiedUsAtlas({
             {/* Services & Knowledge Cluster Overlay Pins */}
             {effectiveSrvPins &&
               !compactMode &&
-              ALL_US_SERVICE_CLUSTERS.map((cluster, idx) => {
-                const [px, py] = projectGeoPointForState(cluster.coords[0], cluster.coords[1], cluster.state);
+              effectiveMarkers.serviceClusters.map((cluster, idx) => {
+                const [px, py] =
+                  Array.isArray(cluster.svgPt) && cluster.svgPt.length === 2
+                    ? cluster.svgPt
+                    : projectGeoPointForState(
+                        cluster.coords[0],
+                        cluster.coords[1],
+                        cluster.rootStateName || cluster.state
+                      );
                 if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
                 const pinColor =
                   cluster.type === "finance"
@@ -797,13 +974,13 @@ export default function UnifiedUsAtlas({
                 return (
                   <g
                     key={`srv-${cluster.stateCode}-${idx}`}
-                    transform={`translate(${px.toFixed(1)}, ${py.toFixed(1)})`}
+                    transform={`translate(${Number(px).toFixed(1)}, ${Number(py).toFixed(1)})`}
                     className="cursor-pointer"
                     onClick={() => handleStateClick(cluster.state)}
                   >
                     <rect x="-3.5" y="-3.5" width="7" height="7" rx="2" fill={pinColor} stroke="#020617" strokeWidth="1.2" />
                     <title>
-                      {cluster.name} ({cluster.state}) — {cluster.desc}
+                      {cluster.name} ({cluster.state}, {cluster.intensity ?? 100}%) — {cluster.desc || cluster.type}
                     </title>
                   </g>
                 );
@@ -820,7 +997,7 @@ export default function UnifiedUsAtlas({
               const isSelected = inspectedStateName === m.stateName;
               return (
                 <button
-                  key={m.code}
+                  key={`${m.code}-${m.stateName}`}
                   type="button"
                   onMouseEnter={() => setHoveredState(m.stateName)}
                   onMouseLeave={() => setHoveredState(null)}
@@ -839,6 +1016,40 @@ export default function UnifiedUsAtlas({
             })}
           </div>
         </div>
+      )}
+
+      {/* Map Creator Tutorial Modal */}
+      {!compactMode && (
+        <MapCreatorTutorialModal
+          isOpen={tutorialOpen}
+          onClose={() => setTutorialOpen(false)}
+          canManageMaps={canManageMaps}
+          selectedStateName={resolvedSelectedState}
+          onAction={handleTutorialAction}
+        />
+      )}
+
+      {/* State Border Splitter & Cluster Configuration Modal */}
+      {!compactMode && canManageMaps && (
+        <StateBorderSplitterModal
+          isOpen={splitterModal.open}
+          mode={splitterModal.mode}
+          targetStateName={splitterModal.stateName}
+          customStates={customStatesList}
+          onClose={() => setSplitterModal((m) => ({ ...m, open: false }))}
+          onConfirmSplit={async (splitPayload) => {
+            const res = await onSplitState?.(splitPayload);
+            if (res?.created?.[0]?.name) {
+              onSelectState?.(res.created[0].name);
+            }
+          }}
+          onSaveClusterEdits={async (stateId, updates) => {
+            const updated = await onUpdateCustomState?.(stateId, updates);
+            if (updated?.name) {
+              onSelectState?.(updated.name);
+            }
+          }}
+        />
       )}
     </div>
   );

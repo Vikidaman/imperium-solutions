@@ -1,6 +1,12 @@
 import { US_STATES_CATALOG } from "./usStatesData.js";
-import { getUsStateEndowment } from "./usGeographicEndowments.js";
-import { getUsStateServicesEndowment } from "./usServicesEndowments.js";
+import {
+  getUsStateEndowment,
+  ALL_US_RESOURCE_MARKERS,
+} from "./usGeographicEndowments.js";
+import {
+  getUsStateServicesEndowment,
+  ALL_US_SERVICE_CLUSTERS,
+} from "./usServicesEndowments.js";
 
 /**
  * 6 Color Palettes shared by Pre-Loaded Maps and Custom Map Creator Studio.
@@ -208,8 +214,11 @@ export function buildStateMetricsLookup(state = {}) {
     (state?.electionForecast?.stateResults || []).map((s) => [s.stateName, s])
   );
 
+  const customStates = Array.isArray(state?.customStates) ? state.customStates : [];
+  const replacedRootStates = new Set(customStates.map((cs) => cs.rootStateName).filter(Boolean));
+
   const entries = Object.entries(US_STATES_CATALOG).filter(
-    ([, meta]) => meta.status !== "TERRITORY"
+    ([stateName, meta]) => meta.status !== "TERRITORY" && !replacedRootStates.has(stateName)
   );
 
   const lookup = new Map();
@@ -267,6 +276,8 @@ export function buildStateMetricsLookup(state = {}) {
       capital: meta.capital || "",
       region: meta.region || "United States",
       role: meta.role || "",
+      isCustomState: false,
+      rootStateName: stateName,
       gdpShare,
       popShare,
       gdpSharePct: Number((gdpShare * 100).toFixed(2)),
@@ -303,7 +314,120 @@ export function buildStateMetricsLookup(state = {}) {
     });
   }
 
+  for (const cs of customStates) {
+    const geoRaw = cs.geoEndowments || {};
+    const srvRaw = cs.srvEndowments || {};
+    const elec = elecByName.get(cs.name) || null;
+
+    const hydrocarbonIndex = scaleIdx(geoRaw.hydrocarbonIndex, mult.resourceExtractionMultiplier);
+    const mineralIndex = scaleIdx(geoRaw.mineralIndex, mult.resourceExtractionMultiplier);
+    const arableLandIndex = scaleIdx(geoRaw.arableLandIndex, mult.agriYieldMultiplier);
+    const logisticsWaterwayIndex = scaleIdx(geoRaw.logisticsWaterwayIndex, mult.portLogisticsMultiplier);
+    const geoComposite = Math.round(
+      (hydrocarbonIndex + mineralIndex + arableLandIndex + logisticsWaterwayIndex) / 4
+    );
+
+    const humanCapitalIndex = scaleIdx(srvRaw.humanCapitalIndex ?? 55, mult.stemTalentMultiplier);
+    const urbanAgglomerationIndex = scaleIdx(srvRaw.urbanAgglomerationIndex ?? 55, mult.urbanAgglomerationMultiplier);
+    const financialDepthIndex = scaleIdx(srvRaw.financialDepthIndex ?? 50, mult.financeDepthMultiplier);
+    const digitalConnectivityIndex = scaleIdx(srvRaw.digitalConnectivityIndex ?? 55, mult.digitalInfraMultiplier);
+    const consumerAmenityIndex = scaleIdx(srvRaw.consumerAmenityIndex ?? 55, mult.hospitalityAmenityMultiplier);
+    const srvComposite = Math.round(
+      (humanCapitalIndex +
+        urbanAgglomerationIndex +
+        financialDepthIndex +
+        digitalConnectivityIndex +
+        consumerAmenityIndex) /
+        5
+    );
+
+    const gdpShare = Number(cs.gdpShare || 0.01);
+    const popShare = Number(cs.popShare || 0.01);
+    const stateGdp = totalGdp * gdpShare;
+    const statePops = totalPops * popShare;
+
+    lookup.set(cs.name, {
+      stateName: cs.name,
+      customStateId: cs.id,
+      customState: cs,
+      isCustomState: true,
+      rootStateName: cs.rootStateName,
+      code: cs.code || cs.name.slice(0, 3).toUpperCase(),
+      capital: cs.capital || "",
+      region: cs.region || "Custom Territory",
+      role: cs.role || "Split State",
+      gdpShare,
+      popShare,
+      gdpSharePct: Number((gdpShare * 100).toFixed(2)),
+      popSharePct: Number((popShare * 100).toFixed(2)),
+      stateGdp,
+      statePops,
+      gdpPerWorker: statePops > 0 ? stateGdp / statePops : 0,
+      geoComposite,
+      hydrocarbonIndex,
+      mineralIndex,
+      arableLandIndex,
+      logisticsWaterwayIndex,
+      srvComposite,
+      digitalConnectivityIndex,
+      financialDepthIndex,
+      humanCapitalIndex,
+      urbanAgglomerationIndex,
+      consumerAmenityIndex,
+      serviceClusters: cs.serviceClusters || [],
+      resourceBasins: cs.resourceBasins || [],
+      federalAdherencePct: Number(elec?.federalism?.federalAdherencePct ?? 72),
+      governorParty: elec?.federalism?.governorParty || usa.rulingParty || "Democratic",
+      governorColor: elec?.federalism?.governorColor || "#3b82f6",
+      tensionLabel: elec?.federalism?.federalStateTensionLabel || "Harmonious Alignment",
+      approvePct: Number(elec?.approvalBreakdown?.approvePct ?? state?.electionForecast?.incumbentApproval ?? 50),
+      rightDirectionPct: Number(elec?.approvalBreakdown?.rightDirectionPct ?? 50),
+      stateGdpGrowthPct: Number(elec?.federalism?.stateGdpGrowthPct ?? c.annualRealGdpGrowth ?? 1.8),
+      ev: Number(elec?.ev ?? cs.ev ?? 3),
+      houseSeats: Number(elec?.houseSeats ?? cs.houseSeats ?? 1),
+      winner: elec?.winner || usa.rulingParty || "Democratic",
+      winnerColor: elec?.winnerColor || "#3b82f6",
+      winnerPct: Number(elec?.winnerPct ?? 50),
+      margin: Number(elec?.margin ?? 5),
+      cnnTier: elec?.cnnTier || "likely",
+      elec,
+    });
+  }
+
   return lookup;
+}
+
+/**
+ * Returns active Resource Basins and Service Clusters across canonical states (excluding split roots)
+ * plus configured clusters/basins inside every custom split state.
+ */
+export function getEffectiveMapMarkers(state = {}) {
+  const customStates = Array.isArray(state?.customStates) ? state.customStates : [];
+  const replacedRootStates = new Set(customStates.map((cs) => cs.rootStateName).filter(Boolean));
+
+  const resourceMarkers = ALL_US_RESOURCE_MARKERS.filter((m) => !replacedRootStates.has(m.state));
+  const serviceClusters = ALL_US_SERVICE_CLUSTERS.filter((c) => !replacedRootStates.has(c.state));
+
+  for (const cs of customStates) {
+    for (const b of cs.resourceBasins || []) {
+      resourceMarkers.push({
+        ...b,
+        state: cs.name,
+        stateCode: cs.code,
+        rootStateName: cs.rootStateName,
+      });
+    }
+    for (const cl of cs.serviceClusters || []) {
+      serviceClusters.push({
+        ...cl,
+        state: cs.name,
+        stateCode: cs.code,
+        rootStateName: cs.rootStateName,
+      });
+    }
+  }
+
+  return { resourceMarkers, serviceClusters };
 }
 
 export function getCnnTierVisual(elec, highlightTossups = true) {

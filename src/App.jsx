@@ -893,6 +893,101 @@ export default function App() {
     }
   };
 
+  const handleSplitState = async (payload) => {
+    if (guardReadOnly("manage_maps")) return null;
+    mutationInFlightRef.current += 1;
+    lastMutationTimeRef.current = Date.now();
+    try {
+      const res = await fetch(`/api/sessions/${activeSessionId}/custom-states/split`, {
+        method: "POST",
+        headers: getMutationHeaders(),
+        body: JSON.stringify({ ...payload, actor: actorName }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Failed to split state.");
+        throw new Error(data.error || "Failed to split state.");
+      }
+      lastMutationTimeRef.current = Date.now();
+      stateVersionRef.current = Math.max(
+        stateVersionRef.current,
+        Number(data.session?.state?.version) || 0
+      );
+      setSessionData(data.session);
+      setActivityLog(data.activityLog || []);
+      showToast(
+        `Split ${payload.parentStateName} into ${data.created?.[0]?.name} & ${data.created?.[1]?.name}.`
+      );
+      return data;
+    } finally {
+      mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1);
+    }
+  };
+
+  const handleUpdateCustomState = async (stateKey, payload) => {
+    if (guardReadOnly("manage_maps")) return null;
+    mutationInFlightRef.current += 1;
+    lastMutationTimeRef.current = Date.now();
+    try {
+      const res = await fetch(
+        `/api/sessions/${activeSessionId}/custom-states/${encodeURIComponent(stateKey)}`,
+        {
+          method: "PATCH",
+          headers: getMutationHeaders(),
+          body: JSON.stringify({ ...payload, actor: actorName }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Failed to configure clusters.");
+        throw new Error(data.error || "Failed to configure clusters.");
+      }
+      lastMutationTimeRef.current = Date.now();
+      stateVersionRef.current = Math.max(
+        stateVersionRef.current,
+        Number(data.session?.state?.version) || 0
+      );
+      setSessionData(data.session);
+      setActivityLog(data.activityLog || []);
+      showToast(`Updated clusters for ${data.customState?.name || stateKey}.`);
+      return data.customState || null;
+    } finally {
+      mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1);
+    }
+  };
+
+  const handleRestoreRootState = async (rootStateName) => {
+    if (guardReadOnly("manage_maps")) return false;
+    mutationInFlightRef.current += 1;
+    lastMutationTimeRef.current = Date.now();
+    try {
+      const res = await fetch(
+        `/api/sessions/${activeSessionId}/custom-states/${encodeURIComponent(rootStateName)}`,
+        {
+          method: "DELETE",
+          headers: getMutationHeaders(),
+          body: JSON.stringify({ actor: actorName }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Failed to restore state.");
+        return false;
+      }
+      lastMutationTimeRef.current = Date.now();
+      stateVersionRef.current = Math.max(
+        stateVersionRef.current,
+        Number(data.session?.state?.version) || 0
+      );
+      setSessionData(data.session);
+      setActivityLog(data.activityLog || []);
+      showToast(`Restored original ${data.restoredRoot || rootStateName}.`);
+      return true;
+    } finally {
+      mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1);
+    }
+  };
+
   if (!authChecking && showLoginPortal && !isDirector) {
     return (
       <DirectorLoginPortal
@@ -1200,6 +1295,9 @@ export default function App() {
                 initialMapId={atlasInitialMapId}
                 onSaveCustomMap={handleSaveCustomMap}
                 onDeleteCustomMap={handleDeleteCustomMap}
+                onSplitState={handleSplitState}
+                onUpdateCustomState={handleUpdateCustomState}
+                onRestoreRootState={handleRestoreRootState}
                 onOpenPartyStudio={() => {
                   setFocusedElectionState(null);
                   setPartiesSubTab("studio");
